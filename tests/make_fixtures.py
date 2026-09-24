@@ -735,6 +735,39 @@ def microcode_blobs(r):
     ]
 
 
+def amd_microcode_container(r, equivalences, patches):
+    """AMD's container: the magic, an equivalence table mapping CPUID to the
+    processor revision its patches name, then the patches."""
+    table = b"".join(struct.pack("<IIIHH", cpuid, 0, 0, equiv, 0)
+                     for cpuid, equiv in equivalences)
+    table += b"\x00" * 16                              # terminator entry
+    out = b"DMA\x00" + struct.pack("<II", 0, len(table)) + table
+    for patch_id, date, revision, size in patches:
+        header = struct.pack("<IIHBBIIIHBBB", date, patch_id, 0, 0, 0, 0, 0, 0,
+                             revision, 0, 0, 0) + b"\x00" * 3 + b"\x00" * 32
+        body = header + filler(r, size - len(header))
+        out += struct.pack("<II", 1, len(body)) + body
+    return out
+
+
+@fixture("amd_bios_microcode.bin")
+def build_amd_bios_microcode():
+    """A BIOS region carrying AMD microcode, as AMD ships it: one container
+    holding the equivalence table and several patches."""
+    r = rng("amd-microcode")
+    container = amd_microcode_container(
+        r,
+        [(0x800F12, 0x8012), (0xA00F11, 0xA011), (0xA20F12, 0xA212)],
+        [(0x800126F, 0x12192023, 0x8012, 3200),
+         (0xA0011D5, 0x02232024, 0xA011, 5568),
+         (0x0A20120A, 0x04162024, 0xA212, 5568)])
+    volume = uefi_volume(FFS2_GUID, [
+        uefi_file(MICROCODE_FFS_GUID, 0x01, [container])], total=0x20000)
+    flash = bytearray(b"\xff" * 0x40000)
+    flash[0x10000:0x10000 + len(volume)] = volume
+    return bytes(flash)
+
+
 @fixture("bios_microcode.bin")
 def build_bios_microcode():
     """The SPI flash of uefi_flash.bin, with a microcode volume added to the

@@ -506,7 +506,7 @@ class SbomStructureTest(unittest.TestCase):
            "jffs2_rootfs.bin", "cramfs_jffs2_flash.bin", "ubifs_rootfs.bin",
            "ubi_flash.bin", "fit_initramfs.bin", "fit_sysupgrade.bin",
            "kernel_initramfs.bin", "ext2_rootfs.bin", "ext4_disk.img.gz",
-           "yaffs2_rootfs.bin", "bios_microcode.bin")
+           "yaffs2_rootfs.bin", "bios_microcode.bin", "amd_bios_microcode.bin")
 
     def test_is_valid_cyclonedx_16_json(self):
         for name in self.ALL:
@@ -3412,10 +3412,34 @@ class MicrocodeTest(unittest.TestCase):
         kinds = [s["kind"] for s in result["segments"]]
         self.assertEqual(kinds.count("microcode"), 2)
 
+    def test_amd_containers_become_components(self):
+        """AMD's advisories cite the patch level and the CPUID; the container
+        carries both, one in the patch and one in the equivalence table."""
+        result = analyze("amd_bios_microcode.bin")
+        found = {c["name"]: c for c in result["bom"]["components"]
+                 if c["name"].startswith("amd-microcode")}
+        self.assertEqual(sorted(found), ["amd-microcode-17-01-02",
+                                         "amd-microcode-19-01-01",
+                                         "amd-microcode-19-21-02"])
+        zen4 = found["amd-microcode-19-01-01"]
+        self.assertEqual(zen4["version"], "0xa0011d5")
+        self.assertEqual(zen4["supplier"]["name"], "AMD")
+        props = {p["name"]: p["value"] for p in zen4["properties"]}
+        self.assertEqual(props["fw2sbom:cpuid"], "0xa00f11")
+        self.assertEqual(props["fw2sbom:microcode_date"], "2024-02-23")
+        described = {p["name"]: p["value"] for p in
+                     result["bom"]["metadata"]["component"]["properties"]}
+        self.assertIn("3 AMD microcode update(s)", described["fw2sbom:detected_format"])
+
+    def test_a_container_without_an_equivalence_table_is_not_one(self):
+        """The four bytes of the magic are not enough: without the table
+        mapping CPUIDs, a patch says nothing a CVE feed can match."""
+        self.assertEqual([], microcode.scan_amd(b"DMA\x00" + bytes(64) * 8))
+
     def test_no_microcode_is_found_where_there_is_none(self):
         for name in ("uefi_flash.bin", "router_uimage.bin", "random_flat.bin",
                      "opaque_encrypted.bin", "cortexm_rtos.bin"):
-            self.assertEqual([], microcode.scan(fixture(name)), name)
+            self.assertEqual([], microcode.scan_all(fixture(name)), name)
 
     def test_damaged_headers_never_raise(self):
         blob = bytearray(fixture("bios_microcode.bin")[0x310000:0x318000])
@@ -3429,6 +3453,24 @@ class MicrocodeTest(unittest.TestCase):
 
 class RealMicrocodeTest(unittest.TestCase):
     """Updates from Intel's public repository, release microcode-20260812."""
+
+    AMD_EXPECTED = {
+        "microcode_amd_fam17h.bin": (7, "17-71-00", 0x8701034, "2024-02-23", 0x870F10),
+        "microcode_amd_fam19h.bin": (23, "19-01-00", 0xA00107A, "2024-02-26", 0xA00F10),
+        "microcode_amd.bin": (11, "10-02-03", 0x1000083, "2008-04-30", 0x100F23),
+    }
+
+    def test_amd_containers_read_as_linux_firmware_ships_them(self):
+        for name, (count, fms, revision, date, cpuid) in self.AMD_EXPECTED.items():
+            path = os.path.join(ROOT, "corpus", "microcode", name)
+            if not os.path.exists(path):
+                self.skipTest("microcode samples missing; run python scripts/fetch-corpus.py")
+            with open(path, "rb") as f:
+                updates = microcode.scan_amd(f.read())
+            self.assertEqual(len(updates), count, name)
+            first = updates[0]
+            self.assertEqual((first["fms"], first["revision"], first["date"],
+                              first["cpuid"]), (fms, revision, date, cpuid), name)
 
     EXPECTED = {
         "06-55-04": (0x50654, 0x2007006, "2023-03-06", []),

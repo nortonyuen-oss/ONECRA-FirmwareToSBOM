@@ -624,11 +624,12 @@ def _microcode_segments(data, say, covered=(), parent=None):
     CPU advisories are written against.
     """
     segments = []
-    for update in microcode.scan(data):
+    for update in microcode.scan_all(data):
         start, end = update["offset"], update["offset"] + update["size"]
         if any(s <= start < e for s, e in covered):
             continue
-        label = (f"Intel microcode {update['fms']} revision "
+        vendor = "Intel" if update["vendor"] == "intel" else "AMD"
+        label = (f"{vendor} microcode {update['fms']} revision "
                  f"0x{update['revision']:x} ({update['date']})")
         say(f"container: {label}, CPUID 0x{update['cpuid']:x}, "
             f"platforms 0x{update['platforms']:x}"

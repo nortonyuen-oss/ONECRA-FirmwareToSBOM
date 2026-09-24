@@ -301,6 +301,24 @@ CORPUS = [
         "sha256": "5a875b71da819a189dd9c21386851cb95095931b549ce3181051ecd3f4d2afa2",
         "note": "YAFFS2 with a file whose parent field points at another file.",
     },
+    {
+        "path": "microcode/microcode_amd_fam17h.bin",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/amd-ucode/microcode_amd_fam17h.bin",
+        "sha256": "966e4b796ec689c618868d08f8a37f347b0e7bfce4ae9df793e08471d363b7d0",
+        "note": "AMD family 17h (Zen / Zen+ / Zen 2): 7 patches behind one equivalence table.",
+    },
+    {
+        "path": "microcode/microcode_amd_fam19h.bin",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/amd-ucode/microcode_amd_fam19h.bin",
+        "sha256": "c614d6db8056c5c67a9189b225124127d56990a190305bcb3927d50e132de7dd",
+        "note": "AMD family 19h (Zen 3 / Zen 4): 23 patches, two levels for one CPUID.",
+    },
+    {
+        "path": "microcode/microcode_amd.bin",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/amd-ucode/microcode_amd.bin",
+        "sha256": "8a9d9e8b788e31e61cddc03cb1eeab5db99e0f667128943ff0780e6437d2e43e",
+        "note": "AMD families 10h-14h, from 2008: the oldest container shape still shipped.",
+    },
     # --- Intel CPU microcode (Intel's public repository, pinned release) ---- #
     #
     # Real updates, to check the header reader against Intel's own files. The

@@ -1127,7 +1127,8 @@ def microcode_components(segments):
         also = ", ".join(f"0x{e['cpuid']:x}" for e in update["extended"]
                          if e["cpuid"] != update["cpuid"])
         found.append({
-            "name": f"intel-microcode-{update['fms']}",
+            "name": f"{update['vendor']}-microcode-{update['fms']}",
+            "supplier": "Intel" if update["vendor"] == "intel" else "AMD",
             "version": f"0x{update['revision']:x}",
             "update": update,
             "confidence": 0.97,
@@ -2000,9 +2001,11 @@ def detected_format(source, segments):
                 if short.startswith(("CramFS", "JFFS2", "YAFFS")) else short)
         elif kind == "image-metadata":
             add("OpenWrt image metadata")
-    updates = sum(1 for s in segments if s["kind"] == "microcode")
-    if updates:
-        add(f"{updates} Intel microcode update(s)")
+    for vendor, label in (("intel", "Intel"), ("amd", "AMD")):
+        updates = sum(1 for s in segments if s["kind"] == "microcode"
+                      and s["microcode"]["vendor"] == vendor)
+        if updates:
+            add(f"{updates} {label} microcode update(s)")
     if not parts and source:
         add(source["format"])
     return " + ".join(parts[:6]) or None
@@ -2500,10 +2503,10 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
         components.append({
             "type": "firmware",
             "bom-ref": ref,
-            "supplier": {"name": "Intel"},
+            "supplier": {"name": item["supplier"]},
             "name": item["name"],
             "version": item["version"],
-            "description": (f"Intel CPU microcode update for family "
+            "description": (f"{item['supplier']} CPU microcode update for family "
                             f"{update['family']:x}h model {update['model']:x}h "
                             f"stepping {update['stepping']:x}, {update['size']} bytes"),
             "evidence": {
@@ -3570,7 +3573,7 @@ def main(argv=None):
               file=sys.stderr)
     for item in microcode_components(segments):
         print(f"[fw2sbom]   {item['name']:<22} version={item['version']:<12} "
-              f"confidence=0.97 (high) [CPU microcode header, "
+              f"confidence=0.97 (high) [{item['supplier']} microcode header, "
               f"{item['update']['date']}]", file=sys.stderr)
     if opacity["opaque"]:
         print(f"[fw2sbom] payload is OPAQUE ({opacity['verdict']}) - static component "

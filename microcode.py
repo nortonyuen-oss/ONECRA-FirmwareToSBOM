@@ -110,7 +110,7 @@ def parse_update(data, at):
 
 
 def scan(data, alignment=16):
-    """Every microcode update in `data`, in image order."""
+    """Every Intel microcode update in `data`, in image order."""
     found = []
     position = 0
     for match in _CANDIDATE.finditer(data):
@@ -120,8 +120,109 @@ def scan(data, alignment=16):
         update = parse_update(data, at)
         if update is None:
             continue
+        update["vendor"] = "intel"
         found.append(update)
         position = at + update["size"]
         if len(found) >= MAX_UPDATES:
             break
     return found
+
+
+# --- AMD ------------------------------------------------------------------- #
+#
+# AMD ships microcode in a container: the magic "DMA\0", an equivalence table
+# mapping each CPUID to the processor revision its patches are written
+# against, then the patches themselves. AMD's advisories cite the patch level
+# ("fixed in 0x0A0011D1") and the CPUID, which is exactly the pair this
+# produces. The patch body is encrypted and signed; only the header is read.
+#
+# There is no checksum over an AMD patch, so a bare patch found loose in an
+# image cannot be told from noise - only whole containers are read, which is
+# how linux-firmware and every BIOS that carries AMD microcode store it.
+
+AMD_MAGIC = b"DMA\x00"
+AMD_EQUIV_TABLE = 0
+AMD_PATCH = 1
+AMD_EQUIV_ENTRY = 16
+AMD_PATCH_HEADER = 64
+MAX_AMD_PATCH = 64 * 1024
+MAX_EQUIV_ENTRIES = 512
+
+
+def _amd_family(signature):
+    """AMD names its microcode by family: CPUID 0x800F12 is family 17h.
+
+    The same x86 rule as Intel's - the extended fields only apply when the
+    base family is 0xF, which every AMD part since the K8 has.
+    """
+    return decode_cpuid(signature)
+
+
+def parse_amd_container(data, at):
+    """The AMD microcode container at `at`, or None."""
+    if data[at:at + 4] != AMD_MAGIC or at + 12 > len(data):
+        return None
+    table_type, table_size = struct.unpack_from("<II", data, at + 4)
+    if (table_type != AMD_EQUIV_TABLE or table_size % AMD_EQUIV_ENTRY
+            or not 0 < table_size <= MAX_EQUIV_ENTRIES * AMD_EQUIV_ENTRY
+            or at + 12 + table_size > len(data)):
+        return None
+
+    equivalence = {}
+    for index in range(table_size // AMD_EQUIV_ENTRY):
+        entry = at + 12 + index * AMD_EQUIV_ENTRY
+        cpuid, _errata_mask, _errata_compare, equiv_id, _res = struct.unpack_from(
+            "<IIIHH", data, entry)
+        if cpuid and equiv_id:
+            equivalence.setdefault(equiv_id, cpuid)
+    if not equivalence:
+        return None
+
+    updates = []
+    position = at + 12 + table_size
+    while position + 8 <= len(data) and len(updates) < MAX_UPDATES:
+        kind, size = struct.unpack_from("<II", data, position)
+        if kind != AMD_PATCH or not AMD_PATCH_HEADER <= size <= MAX_AMD_PATCH:
+            break
+        body = position + 8
+        if body + size > len(data):
+            break
+        date, patch_id = struct.unpack_from("<II", data, body)
+        revision, = struct.unpack_from("<H", data, body + 24)
+        iso_date = _bcd_date(date)
+        if patch_id and iso_date:
+            cpuid = equivalence.get(revision, 0)
+            family, model, stepping, name = _amd_family(cpuid)
+            updates.append({
+                "vendor": "amd", "offset": body, "size": size,
+                "revision": patch_id, "date": iso_date, "cpuid": cpuid,
+                "platforms": revision, "family": family, "model": model,
+                "stepping": stepping, "fms": name if cpuid else f"rev-{revision:04x}",
+                "extended": [],
+            })
+        position = body + size
+    if not updates:
+        return None
+    return {"offset": at, "end": position, "updates": updates,
+            "cpuids": sorted(set(equivalence.values()))}
+
+
+def scan_amd(data, alignment=16):
+    """Every AMD microcode container's updates, in image order."""
+    found = []
+    at = data.find(AMD_MAGIC)
+    while at != -1 and len(found) < MAX_UPDATES:
+        if at % alignment == 0:
+            container = parse_amd_container(data, at)
+            if container is not None:
+                found.extend(container["updates"])
+                at = data.find(AMD_MAGIC, container["end"])
+                continue
+        at = data.find(AMD_MAGIC, at + 4)
+    return found
+
+
+def scan_all(data, alignment=16):
+    """Intel and AMD microcode updates, in image order."""
+    found = scan(data, alignment) + scan_amd(data, alignment)
+    return sorted(found, key=lambda update: update["offset"])

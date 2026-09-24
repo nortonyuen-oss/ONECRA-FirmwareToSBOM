@@ -702,7 +702,17 @@ microcode 版本來寫的(「CPUID 806EC,於 microcode 0xF4 修正」)。只列�
 - microcode 本來就是加密的,以熵值判斷會被當成「無法分析」的區段;以檔頭辨識後
   它是一個元件,不再產生錯誤的 opaque 紀錄。
 - 用 Intel 公開 repository 的真實更新驗證(release `microcode-20260812`,含
-  extended signature table)。AMD 的 microcode 格式不同,尚未支援。
+  extended signature table)。
+
+**AMD** 的格式不同:一個容器(magic `DMA `)裝著一張 equivalence table(CPUID 對應
+processor revision)和一批 patch。AMD 的公告同樣以 **patch level 加 CPUID** 來寫
+(「於 0x0A0011D1 修正」),而這兩項正好一個在 patch 裡、一個在 table 裡,所以兩者
+都要讀才湊得齊。元件名為 `amd-microcode-19-01-01`(family-model-stepping),版本是
+patch level。
+
+AMD 的 patch 沒有 checksum,所以**只讀完整的容器** —— 散落在映像裡的單一 patch 無法
+與雜訊分辨,而 linux-firmware 與帶 AMD microcode 的 BIOS 都是以容器形式存放。以
+`linux-firmware` 的 family 17h / 19h 與 2008 年的舊容器驗證(共 41 個 patch)。
 
 ### 驗證狀態
 
