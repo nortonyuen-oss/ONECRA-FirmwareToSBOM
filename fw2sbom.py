@@ -44,6 +44,7 @@ import sys
 import uuid
 from datetime import datetime, timezone
 
+import archive_input
 import container
 import elf
 import esp32
@@ -52,7 +53,9 @@ import image_input
 import evidence_report
 import spdx_report
 import uefi
+import vendor_container
 import vendor_sbom
+import build_map
 
 TOOL_NAME = "fw2sbom"
 TOOL_VERSION = "1.23.0"
@@ -380,7 +383,87 @@ def analyze_mcs51(data):
 
     result["looks_like_mcs51"] = (len(result["vectors"]) >= MCS51_MIN_VECTORS
                                   and ratio >= MCS51_MIN_OPCODE_RATIO)
+    # A banked image is a whole number of 64 KiB code banks. Worth saying,
+    # because a linker map addresses code by bank and offset.
+    banks = len(data) // MCS51_BANK_SIZE if len(data) % MCS51_BANK_SIZE == 0 else 0
+    result["banks"] = banks if result["looks_like_mcs51"] and banks > 1 else 0
+    if result["banks"]:
+        result["details"].append(
+            f"image is {banks} x 64 KiB: a bank-switched code image")
     return result
+
+
+def analyze_mips_be(data):
+    """Heuristic big-endian MIPS detection on a raw image.
+
+    Counts function returns (`jr $ra`) on 4-byte alignment in the first
+    256 KiB. The loader at the front of a Realtek RTD/RLX image is plain MIPS
+    code even when everything behind it is compressed, so the head is where
+    the evidence is; a compressed or encrypted head yields none and the image
+    stays unidentified, which is the right answer for it.
+    """
+    result = {"looks_like_mips_be": False, "details": [], "returns": 0}
+    head = data[:min(len(data), MIPS_WINDOW) & ~3]
+    if len(head) < 64:
+        return result
+    returns = sum(1 for (word,) in struct.iter_unpack(">I", head)
+                  if word == MIPS_JR_RA)
+    result["returns"] = returns
+    result["looks_like_mips_be"] = returns >= MIPS_MIN_RETURNS
+    result["details"].append(
+        f"{returns} big-endian MIPS function return(s) (jr $ra, 0x03e00008) on "
+        f"4-byte alignment in the first {len(head) // 1024} KiB "
+        f"({MIPS_MIN_RETURNS} required; a chance match is about 1 in 4 billion "
+        "words)")
+    return result
+
+
+LEADING_IMAGE_MAGICS = ((b"hsqs", "SquashFS image"), (b"UBI#", "UBI image"),
+                        (b"\xd0\x0d\xfe\xed", "U-Boot FIT image"))
+
+
+def recognised_firmware(data):
+    """A short reason `data` looks like a firmware image, or None.
+
+    Used to tell the firmware from everything else in a delivered archive, so
+    it only says yes to something positive: a format this tool converts, an
+    instruction set it identified, or a boot or filesystem header at the very
+    front. "Could not tell" is None, never a guess.
+    """
+    try:
+        source = image_input.detect_and_load(data)
+    except image_input.InputFormatError:
+        return None
+    if source["converted"]:
+        return source["format"]
+    identified = analyze_architecture(data)
+    if identified["label"]:
+        return f"{identified['label']} code"
+    if identified["uefi"]:
+        return "UEFI firmware"
+    header = container.parse_uimage(data)
+    if header:
+        return f"U-Boot uImage ({header['os']}/{header['architecture']})"
+    chain = vendor_container.detect_chain(data)
+    if chain:
+        return f"{chain[0]['label']} header"
+    return next((label for magic, label in LEADING_IMAGE_MAGICS
+                 if data[:4] == magic), None)
+
+
+def open_delivery(name, delivered, member=None):
+    """The image to analyse out of what was delivered.
+
+    Returns (name, bytes, archive): unchanged with archive None for an
+    ordinary file; for a zip, the one firmware inside it and a record of where
+    it came from. Raises archive_input.ArchiveError (a ValueError) when the
+    archive cannot be used or does not identify a single image.
+    """
+    picked = archive_input.resolve(os.path.basename(name), delivered, member,
+                                   MAX_FILE_SIZE, recognised_firmware)
+    if picked is None:
+        return name, delivered, None
+    return picked["name"], picked["data"], picked
 
 
 def analyze_architecture(data):
@@ -390,11 +473,16 @@ def analyze_architecture(data):
     chip ID settles the question outright. Failing that, Cortex-M is tested
     before MCS-51: its vector table is a much stronger constraint, and a Thumb
     image would otherwise be at some risk of matching the 8051 profile.
+    Big-endian MIPS comes last: it has no vector table to check, only its
+    function returns to count.
     """
     cortex = analyze_cortex_m(data)
     mcs51 = {"looks_like_mcs51": False, "details": [], "vectors": []}
+    mips = {"looks_like_mips_be": False, "details": [], "returns": 0}
     if not cortex["looks_like_cortex_m"]:
         mcs51 = analyze_mcs51(data)
+        if not mcs51["looks_like_mcs51"]:
+            mips = analyze_mips_be(data)
 
     # Two formats write their instruction set down. A PC BIOS carries it in the
     # PE header of every module it contains; an Espressif image carries a chip
@@ -433,6 +521,8 @@ def analyze_architecture(data):
         architecture, label = "arm-cortex-m", "ARM Cortex-M (Thumb)"
     elif mcs51["looks_like_mcs51"]:
         architecture, label = "mcs-51", "MCS-51 / 8051"
+    elif mips["looks_like_mips_be"]:
+        architecture, label = "mips-be", "MIPS (big-endian)"
     else:
         architecture, label = None, None
 
@@ -447,9 +537,11 @@ def analyze_architecture(data):
         # independently and their evidence must not read as one finding
         "details": declared
                    + [f"cortex-m: {d}" for d in cortex["details"]]
-                   + [f"mcs-51: {d}" for d in mcs51["details"]],
+                   + [f"mcs-51: {d}" for d in mcs51["details"]]
+                   + [f"mips-be: {d}" for d in mips["details"]],
         "cortex_m": cortex,
         "mcs51": mcs51,
+        "mips_be": mips,
     }
 
 
@@ -627,6 +719,14 @@ CONTAINER_COUNTER_RATIO = 0.80
 MCS51_CORE_OPCODES = (0x02, 0x12, 0x90, 0xE0, 0xF0, 0x22)
 MCS51_MIN_OPCODE_RATIO = 0.08
 MCS51_MIN_VECTORS = 3
+MCS51_BANK_SIZE = 0x10000
+
+# `jr $ra`, the return of every MIPS function, read as a big-endian word. A
+# fixed 32-bit value, so one aligned word matches by chance about once in
+# 16 GB of random data - a handful of them inside the first 256 KiB is code.
+MIPS_JR_RA = 0x03E00008
+MIPS_WINDOW = 256 * 1024
+MIPS_MIN_RETURNS = 4
 
 # Entropy thresholds for the opacity verdict (bits per byte).
 OPACITY_HIGH = 7.5                # above this: no usable plaintext expected
@@ -2011,7 +2111,7 @@ def detected_format(source, segments):
 def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_strings,
                container=None, opacity=None, payload=None, standards=None,
                firmware_version=None, segments=None, rootfs=None, packages=None,
-               vendor=None, source=None):
+               vendor=None, source=None, build=None):
     fname = os.path.basename(input_path)
     hashes = file_hashes(data)
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2064,6 +2164,17 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
             "name": "fw2sbom:offset_basis",
             "value": "offsets in this document refer to the reassembled "
                      "image, not to byte positions in the delivered file"})
+    if source and source.get("archive"):
+        # The hashes and every offset below are the member's, not the
+        # archive's: the SBOM describes the firmware, and says where it was.
+        wrapper = source["archive"]
+        others = wrapper["members"] - 1
+        fw_props.append({
+            "name": "fw2sbom:delivered_in_archive",
+            "value": f"{wrapper['archive']} ({wrapper['kind']}): this document "
+                     f"describes its member '{wrapper['member']}'"
+                     + (f"; the other {others} file(s) in the archive were "
+                        "not analysed" if others else "")})
     for segment in segments or []:
         chain = segment.get("vendor_container")
         if not chain:
@@ -2479,6 +2590,79 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
         components.append(comp)
         dep_refs.append(ref)
 
+    # What a linker map of this build says was linked. A library the image
+    # already showed us gains the map as a second, independent witness; one
+    # only the map knows about becomes a component in its own right.
+    by_name = {c["name"]: c for c in components}
+    for index, item in enumerate(build_map.components(build), 1):
+        conf = item["confidence"]
+        checked = ("verified against this image's call instructions"
+                   if item["status"] == "match"
+                   else "NOT verified against this image")
+        listed = ", ".join(item["objects"][:MAX_EVIDENCE_PER_COMPONENT])
+        more = len(item["objects"]) - MAX_EVIDENCE_PER_COMPONENT
+        method = {
+            "technique": "manifest-analysis",
+            "confidence": conf,
+            "value": f"linker map {item['map']} ({item['linker']}, {checked}) "
+                     f"links {len(item['objects'])} object(s) of this "
+                     f"library: {listed}"
+                     + (f" and {more} more" if more > 0 else ""),
+        }
+        build_props = [
+            {"name": "fw2sbom:build_map", "value": item["map"]},
+            {"name": "fw2sbom:build_map_status", "value": item["status"]},
+            {"name": "fw2sbom:build_map_objects",
+             "value": str(len(item["objects"]))},
+        ]
+        existing = by_name.get(item["name"])
+        if existing:
+            existing["evidence"]["identity"].append(
+                {"field": "name", "confidence": conf, "methods": [method]})
+            existing["properties"].extend(build_props)
+            continue
+        ref = f"build-{index}-{item['name']}"
+        comp = {
+            "type": item["type"],
+            "bom-ref": ref,
+            "name": item["name"],
+            "supplier": {"name": item["supplier"]},
+            "description": item["description"],
+            "purl": item["purl"] + (f"@{item['version']}" if item["version"]
+                                    else ""),
+            "evidence": {
+                "identity": [{"field": "name", "confidence": conf,
+                              "methods": [method]}],
+            },
+            "properties": [
+                {"name": "fw2sbom:confidence", "value": str(conf)},
+                {"name": "fw2sbom:confidence_level",
+                 "value": confidence_level(conf)},
+                {"name": "fw2sbom:evidence_class", "value": "build-map"},
+            ] + build_props,
+        }
+        if item["version"]:
+            comp["version"] = item["version"]
+            comp["evidence"]["identity"].append({
+                "field": "version", "confidence": conf,
+                "methods": [{
+                    "technique": "manifest-analysis", "confidence": conf,
+                    "value": f"version directory in the library's path as "
+                             f"recorded by linker map {item['map']}"}]})
+            comp["properties"].append({"name": "fw2sbom:version_source",
+                                       "value": "build-map-library-path"})
+        else:
+            comp["properties"].append(
+                {"name": "fw2sbom:version",
+                 "value": "unknown (a linker map records object names, not "
+                          "versions)"})
+            if item.get("version_note"):
+                comp["properties"].append(
+                    {"name": "fw2sbom:version_unavailable_reason",
+                     "value": item["version_note"]})
+        components.append(comp)
+        dep_refs.append(ref)
+
     # CPU microcode: what Intel's advisories are written against.
     for index, item in enumerate(microcode_components(segments or []), 1):
         update = item["update"]
@@ -2753,7 +2937,8 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
                  "value": "file(1) magic, packetized-container de-framing, "
                           "printable-string extraction (ASCII and UTF-16LE), "
                           "signature/regex matching, "
-                          "instruction-set identification (Cortex-M / MCS-51), "
+                          "instruction-set identification (Cortex-M / MCS-51 / "
+                          "big-endian MIPS), "
                           "embedded standard-data parsing (VESA E-EDID, DDC/CI "
                           "MCCS), entropy/opacity analysis"},
                 {"name": "fw2sbom:offset_reference", "value": offset_space},
@@ -2765,6 +2950,28 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
                           f"{len(e['conflicts'])} in conflict, "
                           f"{len(e['vendor_only'])} not observed"}
                 for e in (vendor or [])
+            ] + [
+                # A refused map is recorded as loudly as an accepted one: "no
+                # components from the map" must not be mistaken for "the map
+                # was read and agreed there are none".
+                {"name": "fw2sbom:build_map",
+                 "value": f"{r['file']} ({r['format']}, {r['linker']}, "
+                          f"{r['objects']} object(s)): {r['status']} - "
+                          f"{r['reason']}"
+                          + ("; from a different build of this firmware, so "
+                             "nothing in it was used"
+                             if r["status"] == "mismatch" else
+                             f"; {len(r['components'])} component(s) named")}
+                for r in (build or [])
+            ] + [
+                {"name": "fw2sbom:build_map_unattributed_objects",
+                 "value": ", ".join(f"{name} ({count})" for name, count
+                                    in list(r["unclassified"].items())[:12])
+                          + (f" and {len(r['unclassified']) - 12} more group(s)"
+                             if len(r["unclassified"]) > 12 else "")
+                          + " - linked into the image but not attributed to a "
+                            "known component; review with the vendor"}
+                for r in (build or []) if r["unclassified"]
             ] + [
                 {"name": "fw2sbom:vendor_version_conflict",
                  "value": f"{c['vendor']['name']}: vendor declares "
@@ -2873,6 +3080,8 @@ def build_evidence_context(filename, data, payload, arm_info, container,
             ("ARM Cortex-M vector table", arm_info["looks_like_cortex_m"]),
             ("MCS-51 vector table + opcode profile",
              arm_info.get("mcs51", {}).get("looks_like_mcs51", False)),
+            ("Big-endian MIPS function returns",
+             arm_info.get("mips_be", {}).get("looks_like_mips_be", False)),
             ("Packetized record framing", container is not None),
         ],
         "vendor_hint": None,
@@ -2974,7 +3183,7 @@ class Progress:
 
 def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
                  vendor_documents=(), no_deframe=False, firmware_version=None,
-                 file_magic=None, progress=None):
+                 file_magic=None, progress=None, build_maps=()):
     """The whole analysis, from reassembled bytes to a CycloneDX document.
 
     The CLI, the drag-and-drop service and the test suite all call this. They
@@ -3008,8 +3217,15 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
     for detail in arm_info["details"]:
         log(f"  {detail}", verbose)
 
+    # A vector table at the front of a flat image vouches for the whole of
+    # it. MIPS code at the front does not: the loader of a Realtek or router
+    # image is plain while what it loads may be packed or encrypted, so there
+    # the entropy measurement keeps its say.
+    plaintext_arch = (None if arm_info["architecture"] == "mips-be"
+                      else arm_info["label"])
+
     progress.enter("entropy")
-    opacity = analyze_opacity(payload, arm_info["label"],
+    opacity = analyze_opacity(payload, plaintext_arch,
                               progress=progress.span(0.0, 1.0))
     log(f"payload verdict: {opacity['verdict']} "
         f"(entropy {opacity['entropy']:.3f} bits/byte)", verbose)
@@ -3018,7 +3234,7 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
 
     progress.enter("segments")
     segments, rootfs, seg_warnings = analyze_segments(
-        payload, min_str_len, verbose, arm_info["label"],
+        payload, min_str_len, verbose, plaintext_arch,
         progress=progress.span(0.0, 0.85))
     for warning in seg_warnings:
         log(f"container warning: {warning}", True)
@@ -3045,8 +3261,16 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
     # Components read out of the payload settle the opacity question, and a
     # package database is the most decisive evidence of all.
     structural = structural_components(segments)
+    # A map describes the program as loaded, so it is checked against the
+    # image and against everything the image expanded to.
+    build = build_map.reconcile(
+        build_maps, [payload] + [s["content"] for s in segments
+                                 if s.get("expanded") and s["content"]],
+        log=lambda m: log(m, True))
+    linked = [{"name": c["name"], "version": c["version"], "purl": c["purl"]}
+              for c in build_map.components(build)]
     vendor = reconcile_vendor_sboms(vendor_documents, hits, standards,
-                                    packages, verbose, structural)
+                                    packages, verbose, structural + linked)
     opacity = summarise_opacity(segments, opacity)
     opacity = reconcile_opacity(opacity, hits + packages + structural,
                                 standards, verbose)
@@ -3056,13 +3280,13 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
                      container=container, opacity=opacity, payload=payload,
                      standards=standards, firmware_version=firmware_version,
                      segments=segments, rootfs=rootfs, packages=packages,
-                     vendor=vendor, source=source)
+                     vendor=vendor, source=source, build=build)
     return {
         "source": source, "data": data, "container": container,
         "payload": payload, "arm_info": arm_info, "opacity": opacity,
         "standards": standards, "segments": segments, "rootfs": rootfs,
         "strings": strings, "hits": hits, "packages": packages,
-        "vendor": vendor, "bom": bom, "progress": progress,
+        "vendor": vendor, "bom": bom, "progress": progress, "build": build,
     }
 
 
@@ -3135,11 +3359,16 @@ def analyze_to_files(path, stem, out_dir, fmt="both", pretty=False,
         raise ValueError(f"{size} bytes is over the {MAX_FILE_SIZE}-byte limit")
     with open(path, "rb") as f:
         delivered = f.read()
+    # ArchiveError is a ValueError: a zip that does not name one image costs
+    # the batch that row, with the candidates listed in it.
+    received = delivered
+    name, delivered, archive = open_delivery(path, delivered)
     try:
         source = image_input.detect_and_load(delivered)
     except image_input.InputFormatError as e:
         raise ValueError(f"cannot read this file: {e}")
-    result = run_analysis(delivered, source, path, min_str_len=min_str_len)
+    source["archive"] = archive
+    result = run_analysis(delivered, source, name, min_str_len=min_str_len)
     bom = result["bom"]
     base = os.path.join(out_dir, stem)
     written = {}
@@ -3155,10 +3384,10 @@ def analyze_to_files(path, stem, out_dir, fmt="both", pretty=False,
     if fmt in ("spdx", "both"):
         written["spdx"] = write_json(
             base + "_SBOM.spdx.json",
-            spdx_report.build_spdx(bom, path, TOOL_NAME, TOOL_VERSION))
+            spdx_report.build_spdx(bom, name, TOOL_NAME, TOOL_VERSION))
     if evidence:
         context = build_evidence_context(
-            os.path.basename(path), source["data"], result["payload"],
+            os.path.basename(name), source["data"], result["payload"],
             result["arm_info"], result["container"], result["opacity"],
             result["hits"], result["standards"],
             written.get("cyclonedx") or written.get("spdx") or "")
@@ -3175,7 +3404,9 @@ def analyze_to_files(path, stem, out_dir, fmt="both", pretty=False,
     release = (rootfs.get("os_release") or {}).get("description", "")
     return {"components": len(components) - opaque, "opaque": opaque,
             "architecture": architecture, "distribution": release,
-            "format": source["format"], "sha256": hashlib.sha256(delivered).hexdigest(),
+            "format": (f"{source['format']} (from {archive['kind']} member "
+                       f"{archive['member']})" if archive else source["format"]),
+            "sha256": hashlib.sha256(received).hexdigest(),
             "bytes": size, "outputs": written}
 
 
@@ -3294,6 +3525,18 @@ def main(argv=None):
                          "(CycloneDX or SPDX JSON; repeatable). Its components "
                          "are kept distinct from ours, and any version it "
                          "declares that the image contradicts is reported.")
+    ap.add_argument("--member", metavar="NAME",
+                    help="when the input is a zip archive holding more than "
+                         "one candidate image, the path inside the archive of "
+                         "the one to analyse. An archive with exactly one "
+                         "firmware image needs no --member.")
+    ap.add_argument("--build-map", metavar="FILE", action="append", default=[],
+                    help="a linker map of this exact build (GNU ld -Map output "
+                         "or a Keil BL51 .m51; repeatable). The libraries it "
+                         "shows were linked are added to the SBOM. The map is "
+                         "first checked against the image's own call "
+                         "instructions (MIPS big-endian and 8051); a map from "
+                         "a different build is reported and not used.")
     ap.add_argument("--signatures", metavar="DIR", action="append", default=[],
                     help="load extra signature packs from DIR (repeatable; also "
                          "honours the FW2SBOM_SIGNATURES environment variable). "
@@ -3318,10 +3561,11 @@ def main(argv=None):
         ap.error("give either one input file or --batch DIR")
     if args.batch and (args.vendor_sbom or args.output or args.evidence
                        or args.firmware_version or args.dump_strings
-                       or args.dump_payload):
+                       or args.dump_payload or args.build_map or args.member):
         ap.error("--batch writes one set of deliverables per file; -o, "
-                 "--evidence, --vendor-sbom, --firmware-version and the dump "
-                 "options apply to a single input only")
+                 "--evidence, --vendor-sbom, --build-map, --member, "
+                 "--firmware-version and the dump options apply to a single "
+                 "input only")
 
     if args.min_str_len < 3:
         die("--min-str-len must be >= 3 (shorter values produce mostly noise)")
@@ -3339,9 +3583,27 @@ def main(argv=None):
         return run_batch(args)
 
     vendor_documents = load_vendor_sboms(args.vendor_sbom, args.verbose)
+    try:
+        build_maps = [build_map.load(path) for path in args.build_map]
+    except build_map.BuildMapError as e:
+        die(str(e))
 
     delivered = read_binary(args.input)
     log(f"read {len(delivered)} bytes from {args.input}", args.verbose)
+
+    # A zip is a wrapper, not firmware. Output files stay named after what
+    # was given on the command line; the documents describe the image inside.
+    try:
+        image_name, delivered, archive = open_delivery(
+            args.input, delivered, args.member)
+    except archive_input.ArchiveError as e:
+        die(str(e))
+    if archive:
+        print(f"[fw2sbom] archive: analysing '{archive['member']}' "
+              f"({len(delivered)} bytes) from {archive['archive']}, which "
+              f"holds {archive['members']} file(s)"
+              + (f"; recognised as {archive['recognised']}"
+                 if archive["recognised"] else ""), file=sys.stderr)
 
     # A toolchain hands out .elf, a flashing tool hands out .hex or .s19, and a
     # raw .bin is the form you have to know to ask for. Reassemble whichever
@@ -3351,9 +3613,11 @@ def main(argv=None):
             delivered, args.verbose, lambda m: log(m, True))
     except image_input.InputFormatError as e:
         die(f"{args.input}: {e}")
+    source["archive"] = archive
     data = source["data"]
 
-    file_magic = run_file_command(args.input, args.verbose)
+    # file(1) on an archive describes the archive, not the image in it.
+    file_magic = None if archive else run_file_command(args.input, args.verbose)
     if file_magic:
         log(f"file(1): {file_magic}", args.verbose)
         if (not source["converted"]
@@ -3362,10 +3626,10 @@ def main(argv=None):
                 "results may be meaningless", True)
 
     result = run_analysis(
-        delivered, source, args.input, min_str_len=args.min_str_len,
+        delivered, source, image_name, min_str_len=args.min_str_len,
         verbose=args.verbose, vendor_documents=vendor_documents,
         no_deframe=args.no_deframe, firmware_version=args.firmware_version,
-        file_magic=file_magic)
+        file_magic=file_magic, build_maps=build_maps)
     container, payload = result["container"], result["payload"]
     arm_info, opacity = result["arm_info"], result["opacity"]
     standards, segments = result["standards"], result["segments"]
@@ -3426,7 +3690,7 @@ def main(argv=None):
         write_json(cdx_path, bom, "CycloneDX SBOM")
     if want_spdx:
         write_json(spdx_path,
-                   spdx_report.build_spdx(bom, args.input, TOOL_NAME, TOOL_VERSION),
+                   spdx_report.build_spdx(bom, image_name, TOOL_NAME, TOOL_VERSION),
                    "SPDX SBOM")
 
     if container:
@@ -3462,9 +3726,13 @@ def main(argv=None):
     total += len(espressif_components(segments))
     total += len(uefi_components(segments))
     total += len(microcode_components(segments))
+    known = ({h["sig"]["name"] for h in hits} | {s["name"] for s in standards}
+             | {p["name"] for p in packages})
+    total += sum(1 for c in build_map.components(result["build"])
+                 if c["name"] not in known)
     if evidence_path:
         context = build_evidence_context(
-            os.path.basename(args.input), data, payload, arm_info, container,
+            os.path.basename(image_name), data, payload, arm_info, container,
             opacity, hits, standards, os.path.basename(out_path))
         try:
             evidence_report.write_evidence_workbook(evidence_path, context, bom)
@@ -3485,6 +3753,23 @@ def main(argv=None):
             print(f"[fw2sbom]   CONFLICT {conflict['vendor']['name']}: vendor "
                   f"declares {conflict['vendor_version']}, this image contains "
                   f"{conflict['our_version']}", file=sys.stderr)
+
+    for report in result["build"]:
+        if report["status"] == "mismatch":
+            print(f"[fw2sbom] BUILD MAP REFUSED {report['file']}: it is from a "
+                  f"different build of this firmware ({report['reason']}); "
+                  "nothing in it was used", file=sys.stderr)
+            continue
+        print(f"[fw2sbom] build map {report['file']}: {report['status']}, "
+              f"{len(report['components'])} component(s) named"
+              + (f" ({', '.join(c['name'] for c in report['components'])})"
+                 if report["components"] else "")
+              + (f"; {sum(report['unclassified'].values())} linked object(s) "
+                 f"in {len(report['unclassified'])} group(s) not attributed"
+                 if report["unclassified"] else ""), file=sys.stderr)
+        if report["status"] == "unverified":
+            print(f"[fw2sbom]   not checked against the image: "
+                  f"{report['reason']}", file=sys.stderr)
 
     unenumerable = opaque_segments(segments)
     summary = f"{total} component(s) identified"
@@ -3568,6 +3853,14 @@ def main(argv=None):
         print(f"[fw2sbom]   {item['name']:<22} version={v:<12} "
               f"confidence=0.97 (high) [declared in the image header]",
               file=sys.stderr)
+    for item in build_map.components(result["build"]):
+        if item["name"] in known:
+            continue
+        v = item["version"] or "?"
+        print(f"[fw2sbom]   {item['name']:<22} version={v:<12} "
+              f"confidence={item['confidence']} "
+              f"({confidence_level(item['confidence'])}) [linker map, "
+              f"{item['status']}]", file=sys.stderr)
     for item in microcode_components(segments):
         print(f"[fw2sbom]   {item['name']:<22} version={item['version']:<12} "
               f"confidence=0.97 (high) [CPU microcode header, "

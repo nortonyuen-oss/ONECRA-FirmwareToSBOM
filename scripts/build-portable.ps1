@@ -72,6 +72,8 @@ $PayloadFromRoot = @(
     'evidence_report.py',
     'spdx_report.py',
     'vendor_sbom.py',
+    'build_map.py',
+    'archive_input.py',
     'image_input.py',
     'esp32.py',
     'uefi.py',

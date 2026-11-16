@@ -369,3 +369,59 @@ def find_offsets(data, start=0):
         found.append(at)
         at = data.find(MAGIC, at + 4)
     return found
+
+
+# SquashFS before 4.0 was written in the byte order of the machine that made
+# it, so a big-endian device carries 'sqsh'. Its layout differs from 4.0 from
+# the superblock down and this module does not read it - but the superblock is
+# enough to say what the region is and how long it is, which is the difference
+# between "a SquashFS 3.0 image we cannot list" and "unidentified, probably
+# encrypted".
+LEGACY_MAGICS = ((b"sqsh", ">", "big-endian"), (b"hsqs", "<", "little-endian"))
+LEGACY_SUPERBLOCK_SIZE = 119
+LEGACY_BLOCK_LOG = range(12, 21)        # 4 KiB to 1 MiB
+
+
+def read_legacy_superblock(data, offset):
+    """Describe a SquashFS 1.x-3.x superblock at `offset`, or return None.
+
+    A 4-byte magic turns up by chance in megabytes of compressed data, so
+    every field that can be checked is: the version, the block size against
+    its own logarithm, and a length that fits inside the image.
+    """
+    if offset + LEGACY_SUPERBLOCK_SIZE > len(data):
+        return None
+    order = next((o for magic, o, _ in LEGACY_MAGICS
+                  if data[offset:offset + 4] == magic), None)
+    if order is None:
+        return None
+    inodes, bytes_used_32 = struct.unpack_from(order + "II", data, offset + 4)
+    major, minor, _block_size_16, block_log = struct.unpack_from(
+        order + "HHHH", data, offset + 28)
+    if major not in (1, 2, 3) or minor > 9 or block_log not in LEGACY_BLOCK_LOG:
+        return None
+    if major == 3:
+        (block_size,) = struct.unpack_from(order + "I", data, offset + 51)
+        (bytes_used,) = struct.unpack_from(order + "q", data, offset + 63)
+    else:
+        block_size, bytes_used = _block_size_16, bytes_used_32
+    if block_size != 1 << block_log or not inodes:
+        return None
+    if not LEGACY_SUPERBLOCK_SIZE < bytes_used <= len(data) - offset:
+        return None
+    return {"version_major": major, "version_minor": minor,
+            "byte_order": next(name for _m, o, name in LEGACY_MAGICS
+                               if o == order),
+            "inode_count": inodes, "block_size": block_size,
+            "bytes_used": bytes_used}
+
+
+def find_legacy_offsets(data, start=0):
+    """Offsets of every candidate pre-4.0 superblock, either byte order."""
+    found = []
+    for magic, _order, _name in LEGACY_MAGICS:
+        at = data.find(magic, start)
+        while at != -1:
+            found.append(at)
+            at = data.find(magic, at + 4)
+    return sorted(found)

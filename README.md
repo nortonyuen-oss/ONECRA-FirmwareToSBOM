@@ -78,7 +78,9 @@ chmod +x fw2sbom.py
 
 | 參數 | 說明 |
 |---|---|
-| `input` | 要分析的 firmware 映像檔:`.bin`、`.elf`、`.hex`、`.s19`/`.srec`、`.uf2` |
+| `input` | 要分析的 firmware 映像檔:`.bin`、`.elf`、`.hex`、`.s19`/`.srec`、`.uf2`,或內含一份韌體的 `.zip`(見〈zip 壓縮檔〉) |
+| `--member NAME` | 輸入是 zip 而且裡面有多於一份候選映像時,指定要分析的那一個(zip 內的路徑) |
+| `--build-map FILE` | 這次 build 的連結器 map(GNU ld `-Map` 或 Keil BL51 `.m51`;可重複)。見〈連結器 map〉 |
 | `-o, --output FILE` | SBOM 輸出路徑(預設 `<input>.cdx.json`) |
 | `--format {cyclonedx,spdx,both}` | 輸出格式,預設 `cyclonedx`。`both` 由同一次分析產生兩份文件 |
 | `--firmware-version VER` | 這份映像所屬的**產品**韌體版本,寫入 SBOM 根 component |
@@ -355,6 +357,93 @@ Excel 報告的工作表:
 
 fw2sbom 以中斷向量表 + opcode 佔比正面識別 MCS-51;**一旦指令集被正面識別,
 opacity 判定即直接定為 plaintext**,不再依賴熵值門檻。
+
+映像大小若剛好是 64 KiB 的整數倍,會註明它是幾個 bank 的 bank-switched 映像 ——
+連結器 map 是以「bank + 位址」定位程式碼的,這個數字對得上才談得下去。
+
+這類映像幾乎沒有字串,簽章比對能找到的通常只有內嵌的 EDID / MCCS。**完整的元件
+清單在連結器 map 裡**,見下一節。
+
+## 裸機 MIPS (big-endian) 與舊版 SquashFS
+
+Realtek RTD / RLX 這類顯示與影音 SoC 的韌體是 big-endian MIPS,跑自己的 RTOS 而
+不是 Linux:前面一小段明文 loader,後面是 gzip 壓縮的主程式,資源檔放在一個
+SquashFS 裡。三件事各自處理:
+
+- **指令集**:數映像開頭 256 KiB 內、對齊 4 bytes 的函式返回指令(`jr $ra`,
+  `0x03e00008`),4 個以上即識別為 `MIPS (big-endian)`。這是一個固定的 32-bit 值,
+  隨機資料裡約每 40 億個 word 才撞中一次。
+- **MIPS 的識別不會把整份映像定為 plaintext。** 向量表可以替一整份平坦映像作保,
+  一段明文 loader 不行 —— 它後面載入的東西可以是壓縮或加密的,所以熵值判定照常
+  進行。
+- **SquashFS 1.x–3.x**(big-endian 的 magic 是 `sqsh`)與 4.0 的格式由 superblock
+  起就不同,本工具**不讀取**。但 superblock 足以說明這一段是什麼、有多長、宣告了
+  幾個 inode,所以它會被記錄成「SquashFS 3.0 (big-endian),檔案未列出」的 opaque
+  元件並附上原因,而不是「未識別區段、熵值像密文」。讀不到與認不出是兩件事。
+
+主程式解壓後照常比對簽章;為這類映像新增了 `libjpeg`(IJG 的 `JVERSION` 字串,
+例如 `6b  27-Mar-1998`)與 `squashfs-tools`(內建的 unsquashfs 讀取程式)兩個簽章。
+
+## 連結器 map (`--build-map`)
+
+連結器 map 逐一列出連結進映像的 object 檔。對沒有套件資料庫、幾乎沒有字串的
+韌體,它是**唯一完整的清單**:版本字串只涵蓋少數會把自己印出來的函式庫,而掃描
+原始碼會報出根本沒連結進去的程式碼。
+
+```bash
+./fw2sbom.py flash.img --build-map av_core.map -d out/
+./fw2sbom.py RL6410_Project.bin --build-map RL6410_Project.m51 -d out/
+```
+
+支援 GNU ld 的 `-Map` 輸出與 Keil BL51 的 `.m51`。
+
+### 先確認是不是同一個 build
+
+map 是對**某一次** build 的陳述。隔壁版本的 map 會斷言這份映像未必含有的元件,
+所以採用之前會先核對:把映像裡的呼叫指令(MIPS 的 `jal`、8051 的 `LCALL`)解出來,
+看目標位址有多少落在 map 記錄的函式起點上。
+
+| 結果 | 條件 | 處理 |
+|---|---|---|
+| `match` | 50% 以上的呼叫對得上 | 採用,confidence 0.95 |
+| `mismatch` | 不足 50% | **完全不採用**,SBOM 與畫面都明講這份 map 來自另一個 build |
+| `unverified` | 沒有該指令集的解碼器(例如 ARM),或解出的呼叫少於 50 個 | 採用,但 confidence 降為 0.6 並註明未經核對 |
+
+實測:同一個 build 的 map 得 83%(8051)與 93%(MIPS);同一專案相鄰 build 的 map
+只有 5%。映像若經壓縮,map 會同時與解壓後的內容核對 —— map 描述的是載入後的程式。
+
+### map 能說什麼、不能說什麼
+
+- 函式庫由**只有它才有的 object 檔**辨認(zlib 的 `inflate` / `inftrees` /
+  `adler32` …),而且要有足夠多個**來自同一個 archive** 才算數。應用程式自己的
+  `crc32.o` 不是 zlib。
+- 映像本身已經認出的元件(例如字串比對找到的 zlib 1.2.3)不會重複出現:map 成為
+  同一個元件的第二項獨立證據。只有 map 知道的元件(libgcc、FDLIBM、Keil C51
+  runtime、取自 Linux 的 USB host driver)才新增,evidence class 為 `build-map`。
+- **map 只記檔名,不記版本。** 除了路徑裡帶版本的 toolchain runtime(libgcc),
+  只靠 map 找到的元件沒有版本,並寫明原因。
+- 沒有歸屬到已知元件的 object 不會被丟掉:依來源 archive 統計後寫進
+  `fw2sbom:build_map_unattributed_objects`,那是要與供應商逐項確認的清單。
+  要認得新的函式庫,在 `build_map.py` 的 `LIBRARIES` 加一項。
+
+## zip 壓縮檔
+
+供應商交付的往往是一個 zip:韌體之外還有 SBOM、release note,有時連整包原始碼。
+照原樣分析,zip 只是一整塊壓縮資料(「opaque」—— 正確但沒有用);全部解開來掃
+更糟,報出來的是 build 工具與原始碼樹,兩者都不在裝置裡。
+
+所以輸入是 zip 時,會挑出**那一份韌體**,當成單獨交付的檔案來分析:
+
+- 依副檔名排除文件、原始碼、巢狀壓縮檔;排除 Windows / x86 執行檔(燒錄工具)。
+- 剩下的逐一檢查是否為可辨識的韌體(可轉換的格式、識別得出的指令集、開頭的
+  boot / 檔案系統檔頭)。**剛好一份** → 分析它。
+- **多於一份,或一份都認不出但候選不只一個** → 不猜,列出候選,用 `--member`
+  指定(網頁則請單獨上傳那個檔案)。
+- SBOM 描述的是韌體本身(名稱、hash、offset 都是它的),並以
+  `fw2sbom:delivered_in_archive` 記錄它來自哪個壓縮檔、其餘幾個檔案未分析。
+
+只開 zip。tar 沒有壓縮,原本的走訪就看得穿;7z 在標準函式庫沒有 reader,會明講
+請先解壓。**zip 裡的 zip / 7z 不會再打開**(通常是原始碼包)。
 
 ## ESP32 / Espressif 韌體
 
@@ -882,6 +971,10 @@ drop zone 下面有一個「廠商 SBOM(選用)」區域,可以拖或選 Cyclone
 
 上傳的廠商 SBOM 同樣只存在於記憶體裡,不會寫入磁碟。
 
+同一個區域也接受**連結器 map**(`.map` / `.m51`)。頁面會顯示每份 map 的核對結果:
+同一個 build 則列出它指認的元件與尚未歸屬的 object 數;不是同一個 build 則明講
+完全未採用。把 zip 拖進 drop zone 時,頁面會註明實際分析的是 zip 裡的哪一個檔案。
+
 服務若偵測到指定的 port 已被其他程式佔用,會直接報錯結束(exit code 1)而不是
 靜默地啟動一個不會有人連到的實例——對雙擊 `.bat` 啟動的客戶來說,這種沉默是最糟
 的失敗方式。用 `FW2SBOM_PORT=<port>` 換 port。
@@ -1084,6 +1177,8 @@ fw2sbom/
 ├── vendor_container.py     # TRX / CHK / SHRS / BNEG / FRM 廠商外層檔頭
 ├── image_input.py          # ELF / Intel HEX / S-record / UF2 讀入成平坦映像
 ├── vendor_sbom.py          # 讀入廠商 SBOM 並與分析結果對帳
+├── build_map.py            # 連結器 map(GNU ld / Keil BL51):build 核對、元件辨認
+├── archive_input.py        # 從交付的 zip 裡挑出韌體
 ├── service.py              # 拖拉式本機網頁服務(localhost drag-and-drop UI)
 ├── onecra_logo.png         # 頁首品牌 logo(service.py 內嵌用)
 ├── onecra_icon.png         # 瀏覽器分頁 favicon(service.py 內嵌用)
@@ -1096,6 +1191,7 @@ fw2sbom/
 ├── tests/
 │   ├── make_fixtures.py          # 合成測試韌體產生器(固定 seed,可重現)
 │   ├── test_fw2sbom.py           # regression 測試(stdlib unittest)
+│   ├── test_build_inputs.py      # 連結器 map、zip 輸入、MIPS BE、舊版 SquashFS
 │   └── fetch_schema.py           # 抓官方 CycloneDX schema 供驗證用
 ├── scripts/
 │   ├── build-portable.ps1        # 打包免簽章 portable 版(驗 hash + smoke test)

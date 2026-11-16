@@ -37,6 +37,8 @@ import fw2sbom as core
 import image_input
 import spdx_report
 import vendor_sbom
+import archive_input
+import build_map
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("FW2SBOM_PORT", "8765"))
@@ -130,6 +132,8 @@ def _publish(result):
         "opacity": result["opacity"],
         "vendor": result["vendor"],
         "vendor_errors": result["vendor_errors"],
+        "build_maps": result["build_maps"],
+        "archive": result["archive"],
         "download_url": f"/download/{sbom_id}",
         "download_filename": out_filename,
         "spdx_url": f"/spdx/{sbom_id}",
@@ -155,6 +159,10 @@ def _run_job(job_id, filename, data, vendor_uploads):
         del data                                 # the image, not the results
         _job_update(job_id, result=_publish(result), done=True,
                     state=progress.state())
+    except archive_input.ArchiveError as e:
+        # Not a failure of the analysis: the archive needs a decision from
+        # the person who dropped it, and the message is the list to pick from.
+        _job_update(job_id, error=str(e), done=True)
     except Exception as e:                      # reported, never swallowed
         _job_update(job_id, error=f"analysis failed: {e}", done=True)
     finally:
@@ -429,8 +437,8 @@ PAGE_TEMPLATE = """<!doctype html>
 
     <div id="vendor-zone">
       <div class="row">
-        <b>廠商 SBOM（選用）</b>
-        <button type="button" id="vendor-pick">選擇或拖曳 CycloneDX / SPDX JSON</button>
+        <b>廠商 SBOM／連結器 map（選用）</b>
+        <button type="button" id="vendor-pick">選擇或拖曳 CycloneDX / SPDX JSON、.map、.m51</button>
       </div>
       <p class="why">
         映像加密就讀不到裡面的元件，任何靜態工具都一樣 —— 這時唯一的出路是向供應商
@@ -438,7 +446,13 @@ PAGE_TEMPLATE = """<!doctype html>
         接起來，而是<strong>逐項比對</strong>：哪些獲映像佐證、哪些版本對不上、哪些
         只有廠商說有。可同時放多份（不同供應商）。
       </p>
-      <input type="file" id="vendor-input" accept=".json,application/json" multiple>
+      <p class="why">
+        也可以放這次 build 的<strong>連結器 map</strong>（GNU ld 的 <code>.map</code>
+        或 Keil BL51 的 <code>.m51</code>）。8051 這類幾乎沒有字串的韌體，map 是唯一
+        完整的清單。放進來之後會先用映像自己的呼叫指令核對是不是同一個 build；
+        不是的話會明講並且<strong>完全不採用</strong>。
+      </p>
+      <input type="file" id="vendor-input" accept=".json,application/json,.map,.m51" multiple>
       <div id="vendor-list"></div>
     </div>
     <div class="progress" id="progress" hidden>
@@ -758,7 +772,10 @@ function renderResult(data, fileName) {
        data.container.records + '，framing ' + data.container.framing_width + 'B + payload ' +
        data.container.payload_width + 'B（已去框，' + data.container.payload_bytes +
        ' bytes）</span>' : '') +
-    (data.detected_format ? '<span><b>格式:</b> ' + escapeHtml(data.detected_format) + '</span>' : '');
+    (data.detected_format ? '<span><b>格式:</b> ' + escapeHtml(data.detected_format) + '</span>' : '') +
+    (data.archive ? '<span><b>來源:</b> ' + escapeHtml(data.archive.file) + ' 內的 ' +
+      escapeHtml(data.archive.member) + '（壓縮檔共 ' + data.archive.members +
+      ' 個檔案，只分析這一個）</span>' : '');
 
   const notice = document.getElementById('notice');
   notice.classList.remove('show');
@@ -791,6 +808,7 @@ function renderResult(data, fileName) {
         c.evidence_class === 'uefi-module' ? 'UEFI 模組' :
         c.evidence_class === 'cpu-microcode' ? '處理器微碼' :
         c.evidence_class === 'os-release-file' ? '發行版' :
+        c.evidence_class === 'build-map' ? '連結器 map' :
         c.evidence_class === 'package-database' ? '套件資料庫' : '';
       tr.innerHTML =
         '<td>' + escapeHtml(c.name) +
@@ -983,16 +1001,37 @@ function renderVendor(data) {
   // A document we could not read must never look like a document that agreed
   // with us: "0 conflicts" and "we never opened it" are opposite findings.
   if (data.vendor_errors && data.vendor_errors.length) {
-    vendorNotice.innerHTML = '<b>有廠商 SBOM 讀不到，未列入比對</b><ul>' +
+    vendorNotice.innerHTML = '<b>有廠商 SBOM 或連結器 map 讀不到，未列入比對</b><ul>' +
       data.vendor_errors.map(function (e) {
         return '<li>' + escapeHtml(e) + '</li>';
       }).join('') + '</ul>';
     vendorNotice.classList.add('show');
   }
 
+  // A refused map is shown as plainly as an accepted one: "the map added
+  // nothing" and "the map was from another build" are different findings.
+  if (data.build_maps && data.build_maps.length) {
+    vendorReport.innerHTML += data.build_maps.map(function (m) {
+      const verdict =
+        m.status === 'match' ? '與這份映像是同一個 build，已採用' :
+        m.status === 'mismatch' ? '不是這份映像的 build，完全未採用' :
+        '無法與映像核對，以較低 confidence 採用';
+      return '<div class="vendor-doc">' +
+        '<h3>' + escapeHtml(m.file) +
+          ' <span class="tag">' + escapeHtml(m.format) + '</span></h3>' +
+        '<p class="counts">' + verdict + ' · ' + escapeHtml(m.reason) + '</p>' +
+        (m.status === 'mismatch'
+          ? '<div class="conflict">請向供應商索取產生這個 binary 那一次 build 的 map。</div>'
+          : '<p class="counts">指認元件 ' + m.components.length +
+            (m.components.length ? '（' + m.components.map(escapeHtml).join('、') + '）' : '') +
+            ' · 尚有 ' + m.unattributed + ' 個已連結的 object 未歸屬到已知元件，需人手判斷</p>') +
+        '</div>';
+    }).join('');
+  }
+
   if (!data.vendor || !data.vendor.length) { return; }
 
-  vendorReport.innerHTML = data.vendor.map(function (doc) {
+  vendorReport.innerHTML += data.vendor.map(function (doc) {
     const conflicts = doc.conflicts.map(function (c) {
       return '<div class="conflict"><b>' + escapeHtml(c.name) + '</b>：廠商聲明 ' +
         '<span class="v">' + escapeHtml(c.vendor_version) + '</span>，映像裡是 ' +
@@ -1362,25 +1401,65 @@ def vendor_findings(report):
     return findings
 
 
+def split_supporting_uploads(uploads):
+    """Separate linker maps from vendor SBOMs among the supporting files.
+
+    Both arrive through the same drop zone, because to the person holding them
+    they are the same thing: what the supplier sent along with the firmware.
+    Returns (vendor uploads, parsed maps, errors). A map that will not parse
+    is reported, never dropped: "the map added nothing" and "the map was
+    never read" must not look alike.
+    """
+    vendor, maps, errors = [], [], []
+    for name, blob in uploads or []:
+        head = blob[:4096].lstrip()
+        if not (head.startswith(b"BL51")
+                or b"Linker script and memory map" in blob
+                or (name or "").lower().endswith((".map", ".m51"))):
+            vendor.append((name, blob))
+            continue
+        try:
+            maps.append(build_map.loads(blob, name or "build map"))
+        except build_map.BuildMapError as e:
+            errors.append(str(e))
+    return vendor, maps, errors
+
+
+def build_map_findings(reports):
+    """Flatten the linker-map reports for the browser."""
+    return [{"file": r["file"], "format": r["format"], "linker": r["linker"],
+             "status": r["status"], "reason": r["reason"],
+             "components": [c["name"] for c in r["components"]],
+             "unattributed": sum(r["unclassified"].values())}
+            for r in reports]
+
+
 def analyze_bytes(filename, data, vendor_uploads=None, progress=None):
     """Run the fw2sbom pipeline in-process on in-memory bytes.
 
     `progress` is a core.Progress; the page watches it through /progress/<id>.
     """
     progress = progress or core.Progress()
+    # A zip is a wrapper: the one firmware inside is analysed as if it had
+    # been dropped alone. ArchiveError is a ValueError whose message lists the
+    # candidates when there is more than one.
+    name, data, archive = core.open_delivery(filename or "firmware.bin", data)
     delivered = data
     try:
         source = image_input.detect_and_load(data)
     except image_input.InputFormatError as e:
         raise ValueError(f"cannot read this file: {e}")
+    source["archive"] = archive
     data = source["data"]
 
+    vendor_uploads, build_maps, map_errors = split_supporting_uploads(
+        vendor_uploads)
     vendor_documents, vendor_errors = read_vendor_sboms(vendor_uploads)
-    name = filename or "firmware.bin"
+    vendor_errors = vendor_errors + map_errors
     stem = os.path.splitext(os.path.basename(name))[0]
     result = core.run_analysis(delivered, source, name,
                                vendor_documents=vendor_documents,
-                               progress=progress)
+                               progress=progress, build_maps=build_maps)
     container, payload = result["container"], result["payload"]
     arm_info, opacity = result["arm_info"], result["opacity"]
     standards, strings = result["standards"], result["strings"]
@@ -1430,6 +1509,9 @@ def analyze_bytes(filename, data, vendor_uploads=None, progress=None):
         "opacity": opacity,
         "vendor": vendor_findings(vendor),
         "vendor_errors": vendor_errors,
+        "build_maps": build_map_findings(result["build"]),
+        "archive": ({"file": archive["archive"], "member": archive["member"],
+                     "members": archive["members"]} if archive else None),
     }
 
 
@@ -1572,6 +1654,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with ANALYSIS_SLOTS:
                 result = analyze_bytes(filename, data, vendor_uploads)
+        except archive_input.ArchiveError as e:
+            self._send_json({"error": str(e)}, 400)
+            return
         except Exception as e:
             self._send_json({"error": f"analysis failed: {e}"}, 500)
             return
