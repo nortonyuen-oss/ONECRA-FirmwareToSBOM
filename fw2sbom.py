@@ -58,7 +58,7 @@ import vendor_sbom
 import build_map
 
 TOOL_NAME = "fw2sbom"
-TOOL_VERSION = "1.23.0"
+TOOL_VERSION = "1.24.0"
 
 MAX_FILE_SIZE = 512 * 1024 * 1024  # refuse anything over 512 MiB
 MAX_EVIDENCE_PER_COMPONENT = 8     # cap evidence entries kept per component
