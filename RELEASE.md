@@ -34,6 +34,86 @@ timestamp,所以嗰啲 exe 嘅 hash 從來只係「嗰一次 build 嘅紀錄」,
 
 ---
 
+## v1.24.0
+
+| | |
+|---|---|
+| Tag | `v1.24.0` |
+| 程式碼 commit | `56af76a21fa13b5a95dadb94030a20e6f3c0232b` |
+| Build 日期 | 2026-11-17 |
+| CPython | 3.12.7 embeddable, amd64(python.org 官方),SHA-256 已釘住並驗證 |
+
+### Portable 版(唯一交付形式)
+
+| | |
+|---|---|
+| 檔案 | `fw2sbom-portable-1.24.0.zip`(GitHub Release asset) |
+| 大小 | 11,343,784 bytes |
+| SHA-256 | `f134e068dafaf4cd89fafbf532dfb0efe841973db3a7621eb4b6f13d7f73f2fb` |
+| 內容 | 70 個檔案(多咗 `build_map.py`、`archive_input.py`) |
+| Reproducible | 是(由 commit 乾淨匯出,build 兩次 hash 一致) |
+
+### 包入面屬於我哋嘅檔案
+
+| 檔案 | SHA-256 |
+|---|---|
+| `fw2sbom.py` | `6d992f75fafa0adeda09ce7620381c24e99d60ecc07120aa2914485ab9324b21` |
+| `container.py` | `e45c6edf47c9cf9a7f2f884575bf9d118bdf52ecaa176bbd15aa86e4587bcbff` |
+| `service.py` | `00a483d44e9046720e0b8e560c46c708694c4afdda19070ee1ce284d6bb0d848` |
+| `squashfs.py` | `694e62cef26c7f31c44e6694b37c493d0af47f593bb8d5644b8a917a63cd0bcf` |
+| `build_map.py` | `213181ea8adda4f2ecf099de3bffaa7e80db069026cb6926f419d73530d21f4e` |
+| `archive_input.py` | `e1921bbeb00550af6bcf31b6a1d5a39c49234358641eb3d1ac9fa2e3090dc548` |
+| `signatures/mcu-lib.json` | `7f0760f14cfc404e6036e37d1f459f22e471bdc129ef874c47f67662113e4bde` |
+
+其餘檔案與 v1.23.0 相同。
+
+### 呢個 build 喺邊度出
+
+今次唔係喺 Windows 用 `scripts/build-portable.ps1` build,而係喺 Linux 行同一套步驟:
+同一個已釘住 hash 嘅 CPython embeddable、同一份 payload 清單(由 `build-portable.ps1`
+讀出嚟)、同一個 `scripts/make_deterministic_zip.py`。用同一個方法由 `c4a080a` 重 build
+v1.23.0,得返上面記錄嘅 `7495096a…bd6ced3c`,所以兩條路出嘅 archive 係 byte-identical。
+
+Linux 行唔到包入面嘅 `python.exe`,所以 `build-portable.ps1` 嗰個「用包自帶嘅直譯器
+行一次」嘅 smoke test **今次冇做**。代替嘅係用 Linux 嘅 CPython 3.12.3 對住 staged
+嘅檔案行:`--version`、import 全部模組、載入 38 個簽章、分析真實映像、起網頁服務。
+
+### 新增:big-endian MIPS 裸機映像、8051 bank 數、SquashFS 3.x
+
+- big-endian MIPS 嘅裸機映像靠 function return 辨認架構。MIPS loader 唔會令成個映像
+  當係明文 —— 後面嘅區段照樣逐段判斷。
+- 8051 映像報告 bank 數目。
+- SquashFS 3.x 會講明係「讀唔到嘅檔案系統」,唔再報成 unidentified region。
+- 新簽章:`libjpeg`、`squashfs-tools`(36 → 38 個)。
+
+### 新增:linker map 作為 `--build-map`
+
+`--build-map`(同網頁嘅廠商 drop zone)收 GNU ld 或 Keil BL51 嘅 linker map。**只有
+喺映像解碼出嚟嘅 call 落正 map 入面嘅 function address 先會採用**;另一個 build 嘅
+map 會被拒絕,入面嘅嘢一樣都唔報。
+
+### 新增:直接讀交付嘅 `.zip`
+
+廠商交 zip 就直接拖 zip:打開、分析入面嗰一個 firmware,SBOM 會記低個 archive。
+zip 入面認唔出「唯一一個」映像嘅時候列出候選(`--member` 揀一個)。7z 會講明並拒絕。
+
+### 改動:8765 被佔用時自動換 port
+
+雙擊兩次 launcher、或者有其他程式佔咗 8765,以前個視窗會報錯就閂。而家自動用下一個
+空閒 port(8766、8767…,都滿就由系統派),印出實際 port,瀏覽器直接開去嗰度。每個
+候選 port 都係獨佔綁定,從來唔同人共用。用 `FW2SBOM_PORT` 指定 port 就唔會自動換:
+被佔用照舊報錯結束(exit code 1)。
+
+### 測試
+
+405 個(由 346 增加)。新增 `tests/test_build_inputs.py`(`MipsBigEndianTest`、
+`Mcs51BankTest`、`NewSignatureTest`、`LegacySquashFSTest`、`BuildMap*Test`、
+`Archive*Test`)同 `tests/test_service_port.py`(`ListenTest`)。
+連同真實韌體 corpus(`scripts/fetch-corpus.py`)用 CPython 3.12.3 喺 Linux 全部行過;唯一 skip 嘅係
+需要另裝 `lzallright` 嘅 LZO 對照測試。3.9 / 3.13 同 Windows 由 CI 喺 push 之後行。
+
+---
+
 ## v1.23.0
 
 | | |

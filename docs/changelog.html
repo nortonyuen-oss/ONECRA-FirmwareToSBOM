@@ -154,9 +154,45 @@
 
     <article class="rel">
       <div class="stamp">
+        <span class="ver">1.24.0</span>
+        <span class="date">2026-11-17</span>
+        <span class="tag current">目前版本</span>
+      </div>
+      <div>
+        <h2>直接讀交付的 zip,並採用廠商的 linker map</h2>
+        <p>
+          廠商交來的是 <strong>.zip</strong> 就直接把 zip 拖進去:工具會打開它、分析裡面
+          的那一份韌體,並在 SBOM 裡記下這個壓縮檔。裡面不只一份映像時會列出候選,
+          不會自己猜。
+        </p>
+        <p>
+          廠商 SBOM 的區域現在也收 <strong>linker map</strong>(GNU ld 或 Keil BL51)。
+          只有在韌體裡實際解出的函式呼叫落在 map 的位址上時才會採用;不是同一個 build
+          的 map 會被拒絕,裡面的內容一項都不會寫進 SBOM。
+        </p>
+        <p>
+          <strong>big-endian MIPS</strong> 的裸機映像現在認得出架構,8051 映像會報告
+          bank 數,SquashFS 3.x 會明講是讀不到的檔案系統。新增 libjpeg 與
+          squashfs-tools 兩組簽章。
+        </p>
+        <div class="fixed">
+          <div class="h">修正:8765 被佔用時不再直接關閉</div>
+          <p>
+            雙擊兩次啟動檔,或有別的程式佔用 8765 時,以前視窗會報錯結束。現在自動改用
+            下一個空閒的 port,並讓瀏覽器直接開到那個位址。
+          </p>
+        </div>
+        <div class="pkg">
+          <span><span class="k">大小</span> <span class="v">11,343,784 bytes</span></span>
+          <span><span class="k">SHA-256</span> <span class="v">f134e068dafaf4cd89fafbf532dfb0efe841973db3a7621eb4b6f13d7f73f2fb</span></span>
+        </div>
+      </div>
+    </article>
+
+    <article class="rel">
+      <div class="stamp">
         <span class="ver">1.23.0</span>
         <span class="date">2026-09-22</span>
-        <span class="tag current">目前版本</span>
       </div>
       <div>
         <h2>BIOS 裡的 CPU microcode 也列進 SBOM</h2>

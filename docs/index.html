@@ -309,7 +309,7 @@
     <div class="product">fw2sbom</div>
     <div class="links">
       <a href="changelog.html">版本說明</a>
-      <span class="ver">v1.23.0 · 2026-09-22</span>
+      <span class="ver">v1.24.0 · 2026-11-17</span>
     </div>
   </div>
 </header>
@@ -329,14 +329,14 @@
 
     <div class="getit">
       <div class="dl">
-        <a class="dl-btn" id="dl" href="https://github.com/nortonyuen-oss/ONECRA-FirmwareToSBOM/releases/download/v1.23.0/fw2sbom-portable-1.23.0.zip">
+        <a class="dl-btn" id="dl" href="https://github.com/nortonyuen-oss/ONECRA-FirmwareToSBOM/releases/download/v1.24.0/fw2sbom-portable-1.24.0.zip">
           下載 Windows 版
-          <span class="sub">fw2sbom-portable-1.23.0.zip · 10.8 MB</span>
+          <span class="sub">fw2sbom-portable-1.24.0.zip · 10.8 MB</span>
         </a>
         <dl>
-          <dt>版本</dt><dd>1.23.0</dd>
+          <dt>版本</dt><dd>1.24.0</dd>
           <dt>直譯器</dt><dd>CPython 3.12.7 (embeddable)</dd>
-          <dt>內容</dt><dd>68 個檔案</dd>
+          <dt>內容</dt><dd>70 個檔案</dd>
           <dt>簽章</dt><dd>無 — 見右</dd>
         </dl>
         <p class="count" id="count"></p>
@@ -355,12 +355,12 @@
           Windows SmartScreen 的「未知發行者」警告,但也因此沒有數位簽章可以驗。
           請改用雜湊核對:
         </p>
-        <div class="hash">SHA-256<br>7495096a68830b3366040346bc18bbe5302f2f53fa211503592b1fd3bd6ced3c</div>
+        <div class="hash">SHA-256<br>f134e068dafaf4cd89fafbf532dfb0efe841973db3a7621eb4b6f13d7f73f2fb</div>
         <pre><span class="c"># Windows PowerShell</span>
-Get-FileHash -Algorithm SHA256 .\fw2sbom-portable-1.23.0.zip
+Get-FileHash -Algorithm SHA256 .\fw2sbom-portable-1.24.0.zip
 
 <span class="c"># macOS / Linux</span>
-shasum -a 256 fw2sbom-portable-1.23.0.zip</pre>
+shasum -a 256 fw2sbom-portable-1.24.0.zip</pre>
         <p>
           這個套件是<strong>可重現</strong>的:同一個原始碼版本、同一個官方 CPython,
           任何人在任何機器上重新打包都會得到位元組完全相同的檔案,因此也會得到上面
@@ -385,7 +385,7 @@ shasum -a 256 fw2sbom-portable-1.23.0.zip</pre>
         <div class="how">
           向量表架構識別、廠商 packetized / ISP-dump 格式自動去框、加密映像判定、
           內嵌標準資料(VESA E-EDID、DDC/CI MCCS)。Zephyr、FreeRTOS、mbed TLS、
-          lwIP、MCUboot、littlefs、Nordic 與 STM32 SDK 等 36 組簽章。
+          lwIP、MCUboot、littlefs、Nordic 與 STM32 SDK 等 38 組簽章。
         </div>
       </div>
       <div class="cov">
@@ -431,7 +431,7 @@ shasum -a 256 fw2sbom-portable-1.23.0.zip</pre>
         <div class="how">
           Intel flash descriptor 切區、firmware volume / file / section 走訪、
           LZMA 解壓。<strong>BIOS 是唯一一類字串比對找不到東西的韌體</strong> ——
-          一份公開 EDK2 映像,36 組簽章一個都沒命中 —— 所以清單來自結構:
+          一份公開 EDK2 映像,38 組簽章一個都沒命中 —— 所以清單來自結構:
           每個模組帶著自己的名字,名字被剝掉的還有 GUID。實測該映像
           <strong>123 個模組、119 個有名字</strong>,其中 112 個藏在一層
           1.4 MB→16 MB 的壓縮後面。<strong>CPU microcode</strong> 也逐一列出(CPUID 與
@@ -580,9 +580,9 @@ shasum -a 256 fw2sbom-portable-1.23.0.zip</pre>
 <footer>
   <div class="wrap">
     <strong>Onecra</strong>
-    <span>fw2sbom v1.23.0 — 韌體 SBOM 產生器</span>
+    <span>fw2sbom v1.24.0 — 韌體 SBOM 產生器</span>
     <a href="changelog.html" style="color:var(--on-dark);text-decoration:none;border-bottom:1px solid var(--on-dark-rule)">版本說明</a>
-    <span class="right">SHA-256 7495096a…bd6ced3c</span>
+    <span class="right">SHA-256 f134e068…7f73f2fb</span>
     <span style="flex-basis:100%;font-size:12.5px;opacity:.75">
       © 2026 Onecra. 專有軟體,保留一切權利。套件內含 python.org 官方發佈的
       CPython(PSF 授權),詳見套件中的 <code style="font-family:var(--mono)">THIRD-PARTY-NOTICES.txt</code>。
@@ -607,7 +607,7 @@ shasum -a 256 fw2sbom-portable-1.23.0.zip</pre>
 // releases at all, the page works exactly as it does without JavaScript.
 (function () {
   var REPO = "nortonyuen-oss/ONECRA-FirmwareToSBOM";
-  var ASSET = "fw2sbom-portable-1.23.0.zip";   // must match the hash above
+  var ASSET = "fw2sbom-portable-1.24.0.zip";   // must match the hash above
   var PREFIX = "fw2sbom-portable-";
 
   var button = document.getElementById("dl");
