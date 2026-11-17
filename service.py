@@ -41,7 +41,11 @@ import archive_input
 import build_map
 
 HOST = "127.0.0.1"
-PORT = int(os.environ.get("FW2SBOM_PORT", "8765"))
+DEFAULT_PORT = 8765
+# Set only when someone asked for a particular port; then no other will do.
+REQUESTED_PORT = os.environ.get("FW2SBOM_PORT")
+PORT = int(REQUESTED_PORT or DEFAULT_PORT)
+PORT_ATTEMPTS = 20              # 8765..8784, then whatever the system has free
 
 # Generated SBOMs kept in memory (id -> {json, xlsx, filenames}) so the browser
 # can fetch them for download right after analysis. Cleared on restart.
@@ -1684,7 +1688,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
-    """HTTP server that refuses to start on an already-occupied port.
+    """HTTP server that refuses to bind an already-occupied port.
 
     Two things have to be switched off for that. ThreadingHTTPServer sets
     allow_reuse_address (SO_REUSEADDR), and Windows additionally allows a
@@ -1707,6 +1711,30 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
+def listen(host, port, fixed=False, attempts=PORT_ATTEMPTS):
+    """A Server on `port`, or on the next free port when that one is taken.
+
+    Still never shares a port: each candidate is bound exclusively, and a
+    taken one is skipped, not reused. The caller reads the port that was
+    actually bound from server_address and sends the browser there, so an
+    instance nobody can find is not started either way.
+
+    `fixed` is for a port someone asked for by number: a bookmark or a
+    firewall rule depends on it, so a busy one is an error, not a detour.
+    """
+    try:
+        return Server((host, port), Handler)
+    except OSError:
+        if fixed:
+            raise
+    for candidate in range(port + 1, min(port + attempts, 65536)):
+        try:
+            return Server((host, candidate), Handler)
+        except OSError:
+            continue
+    return Server((host, 0), Handler)       # let the system pick one
+
+
 def main():
     # Load the component database before binding the port. A service that
     # starts happily and then reports "0 components" for every upload because
@@ -1719,16 +1747,22 @@ def main():
     print(f"[fw2sbom-service] {len(signatures)} signatures loaded from "
           f"pack(s) {', '.join(core.SIGNATURE_PACKS)}")
 
-    url = f"http://{HOST}:{PORT}/"
     try:
-        server = Server((HOST, PORT), Handler)
+        server = listen(HOST, PORT, fixed=REQUESTED_PORT is not None)
     except OSError as e:
         print(f"[fw2sbom-service] cannot listen on {HOST}:{PORT}: {e}",
               file=sys.stderr)
-        print("[fw2sbom-service] another program is already using that port. "
-              "Close it, or choose another with FW2SBOM_PORT=<port>.",
-              file=sys.stderr)
+        if REQUESTED_PORT is not None:
+            print("[fw2sbom-service] FW2SBOM_PORT asked for that port and "
+                  "another program is already using it. Close it, choose "
+                  "another, or unset FW2SBOM_PORT to have a free port picked.",
+                  file=sys.stderr)
         return 1
+    chosen = server.server_address[1]
+    url = f"http://{HOST}:{chosen}/"
+    if chosen != PORT:
+        print(f"[fw2sbom-service] port {PORT} is in use by another program; "
+              f"using {chosen} instead")
     print(f"[fw2sbom-service] listening on {url} (Ctrl+C to stop)")
     try:
         webbrowser.open(url)

@@ -877,8 +877,8 @@ SBOM 根 component 的版本預設是 `UNKNOWN`,因為只有廠商可靠地知�
 同樣是 stdlib only(不需要 pip 安裝任何套件),只綁定 `127.0.0.1`。
 
 ```bash
-python3 service.py            # 預設監聽 http://127.0.0.1:8765/,自動開啟瀏覽器
-FW2SBOM_PORT=9000 python3 service.py   # 自訂 port
+python3 service.py            # 預設監聽 http://127.0.0.1:8765/(被佔用則自動換下一個),自動開啟瀏覽器
+FW2SBOM_PORT=9000 python3 service.py   # 指定 port(被佔用則報錯)
 ```
 
 打開頁面後,把 firmware 檔案拖進 drop zone(或點擊選檔),頁面會顯示架構、payload
@@ -975,9 +975,14 @@ drop zone 下面有一個「廠商 SBOM(選用)」區域,可以拖或選 Cyclone
 同一個 build 則列出它指認的元件與尚未歸屬的 object 數;不是同一個 build 則明講
 完全未採用。把 zip 拖進 drop zone 時,頁面會註明實際分析的是 zip 裡的哪一個檔案。
 
-服務若偵測到指定的 port 已被其他程式佔用,會直接報錯結束(exit code 1)而不是
-靜默地啟動一個不會有人連到的實例——對雙擊 `.bat` 啟動的客戶來說,這種沉默是最糟
-的失敗方式。用 `FW2SBOM_PORT=<port>` 換 port。
+預設的 8765 若已被其他程式佔用(包括另一個已經開著的 fw2sbom),服務會**自動改用
+下一個空閒的 port**(8766、8767…,都滿了就由系統指派),在視窗裡印出實際使用的
+port,並讓瀏覽器直接開到那個位址。它從不與別的程式共用同一個 port —— 每個候選
+port 都是獨佔綁定,被佔用的就跳過 —— 所以不會出現「服務啟動了,但瀏覽器連到的是
+別的程式」。
+
+用 `FW2SBOM_PORT=<port>` 明確指定 port 時則不會自動改:指定的 port 被佔用就直接
+報錯結束(exit code 1),因為指定 port 通常是有書籤或防火牆規則在等它。
 
 ### Portable 版(唯一的交付形式)
 
