@@ -34,6 +34,76 @@ timestamp,所以嗰啲 exe 嘅 hash 從來只係「嗰一次 build 嘅紀錄」,
 
 ---
 
+## v1.25.0
+
+| | |
+|---|---|
+| Tag | `v1.25.0` |
+| 程式碼 commit | `944e21695a12046eb40899f6df876f5e4b15e5b3` |
+| Build 日期 | 2026-12-23 |
+| CPython | 3.12.7 embeddable, amd64(python.org 官方),SHA-256 已釘住並驗證 |
+
+### Portable 版(唯一交付形式)
+
+| | |
+|---|---|
+| 檔案 | `fw2sbom-portable-1.25.0.zip`(GitHub Release asset) |
+| 大小 | 11,349,160 bytes |
+| SHA-256 | `76bff920d9b320518c7a6f5db568d80bb444f69d26efc91b2ce23cb9da8d5625` |
+| 內容 | 70 個檔案 |
+| Reproducible | 是(fresh clone 重新 build,hash 一致) |
+
+### 包入面屬於我哋嘅檔案
+
+| 檔案 | SHA-256 |
+|---|---|
+| `fw2sbom.py` | `e15f90dcc772f2fc9073476cfb8610da9f4f065c313e59a7028d03bcdc1bc74d` |
+| `container.py` | `4aa29c0ad2bbf131ac7b9185bc6c72b10cf45ed41253aee57c38c3017ea59b7f` |
+| `squashfs.py` | `b6e127ff4d8686ab6771bbb17748e93108345a581c13da272596b9f2352ba903` |
+| `build_map.py` | `09f2b5f5eb4dd3f6a4a902f1fe7424740221fb791dd6f81be5501645813f8e1d` |
+| `microcode.py` | `9718d3339f797e6f91259309d21d9162390faffc92e44012a02028665a26d28b` |
+| `signatures/linux.json` | `8836c2fc7eb3bf02ba083ec0f4c7f5af8f83f3483e886193c652ee67fb4b9505` |
+
+其餘檔案與 v1.24.0 相同。
+
+### 新增:SquashFS 3.x
+
+v1.24.0 認得但讀唔到嘅 SquashFS 3.x 而家讀得到,big-endian 同 little-endian 都得。
+inode 同目錄項係 C 編譯器排嘅 bitfield,兩種位元組序連 bit 嘅位置都唔同。用一份真實
+顯示控制器映像驗證:**217 個檔案、21.9 MB,同建置時嘅原始檔案逐 byte 零差異**。
+1.x / 2.x 同廠商嘅 LZMA 變體照舊報告為讀唔到並寫明原因。
+
+### 修正:第一個壓縮流後面嘅內容冇聲冇息咁唔見咗
+
+以前壓縮區段一律當佢去到檔尾,後面第二個 gzip(例如開機 logo)完全冇提示就漏咗。
+而家壓縮流喺佢自己講完結嘅地方完結。
+
+### 修正:一個解壓失敗嘅 SquashFS 區塊令成份 SBOM 冇咗
+
+OpenWrt 官方 x86 SquashFS 映像(`.img.gz`)會令 v1.24.0 同之前嘅版本直接 crash:
+superblock 以原文出現喺壓縮 bytes 入面,被當成第二個檔案系統去讀,解壓錯誤一路傳到
+最外層。而家同一個映像得到 **151 個元件**。
+
+### 新增:三種元件
+
+- `linux-usb-host`:非 Linux 韌體入面嘅 Linux USB stack,冇 linker map 都認得。映像本身
+  係 Linux 就唔會重複列(簽章新欄位 `part_of`)。
+- `keil-c51-runtime`:由 8051 reset vector 跳去嘅 `STARTUP.A51` 指令認出。
+- `dlmalloc`:由 linker map 認出。
+
+### 新增:AMD CPU microcode
+
+讀 AMD 嘅 microcode 容器(equivalence table + patch),元件名例如
+`amd-microcode-19-01-01`,版本係 patch level。用 linux-firmware 41 個真實 patch 驗證。
+
+### 測試
+
+430 個(由 408 增加)。新增 `tests/test_display_firmware.py`。用 3.14 全部行過,新測試亦用
+套件自帶嘅 3.12.7 行過;打包後嘅套件用佢自己嘅 3.12 分析過真實交付檔案。同 v1.24.0 逐項
+對照 65 份映像:冇任何一份少咗元件。
+
+---
+
 ## v1.24.0
 
 | | |

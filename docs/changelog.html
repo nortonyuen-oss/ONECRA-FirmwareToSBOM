@@ -154,9 +154,38 @@
 
     <article class="rel">
       <div class="stamp">
+        <span class="ver">1.25.0</span>
+        <span class="date">2026-12-23</span>
+        <span class="tag current">目前版本</span>
+      </div>
+      <div>
+        <h2>顯示器與 TV 控制器:讀得到 SquashFS 3.x</h2>
+        <p>
+          較舊 SDK 做出來的顯示器與 TV 韌體,把資源檔放在 <strong>SquashFS 3.x</strong> 裡。
+          上一版認得但讀不到,現在兩種位元組序都讀得出來 —— 以真實映像驗證,217 個檔案
+          與原始檔逐位元組一致。內建的 Linux USB stack 與 8051 的 Keil C51 runtime 也會列出。
+        </p>
+        <p>
+          <strong>AMD CPU microcode</strong> 與 Intel 的一樣,逐一列出 CPUID 與版本。
+        </p>
+        <div class="fixed">
+          <div class="h">修正:兩種會漏報的情況</div>
+          <p>
+            一份映像裡有好幾段壓縮內容時,以前只讀第一段,後面的沒有任何提示就消失。另外,
+            某些 gzip 壓縮的 SquashFS 映像會讓分析中斷、完全得不到 SBOM。兩者都已修正。
+          </p>
+        </div>
+        <div class="pkg">
+          <span><span class="k">大小</span> <span class="v">11,349,160 bytes</span></span>
+          <span><span class="k">SHA-256</span> <span class="v">76bff920d9b320518c7a6f5db568d80bb444f69d26efc91b2ce23cb9da8d5625</span></span>
+        </div>
+      </div>
+    </article>
+
+    <article class="rel">
+      <div class="stamp">
         <span class="ver">1.24.0</span>
         <span class="date">2026-11-17</span>
-        <span class="tag current">目前版本</span>
       </div>
       <div>
         <h2>直接讀交付的 zip,並採用廠商的 linker map</h2>
