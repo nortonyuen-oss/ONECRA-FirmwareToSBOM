@@ -59,7 +59,7 @@
       "description": "OpenSSL TLS/crypto library",
       "patterns": [
         {
-          "regex": "OpenSSL ([0-9]+\\.[0-9]+\\.[0-9]+[a-z]?)",
+          "regex": "OpenSSL ([0-9]+\\.[0-9]+\\.[0-9]+[a-z]{0,2})",
           "weight": 0.95,
           "vgroup": 1
         },

@@ -771,15 +771,20 @@ function renderResult(data, fileName) {
     '<span><b>字串數:</b> ' + data.n_strings + '</span>' +
     '<span><b>架構:</b> ' + (data.architecture || '未識別') + '</span>' +
     (data.opacity ? '<span><b>Payload:</b> ' + data.opacity.verdict +
-       '（entropy ' + data.opacity.entropy.toFixed(3) + ' bits/byte）</span>' : '') +
+       (data.opacity.unmeasured ? '（逐份映像判定）' : '（entropy ' +
+        data.opacity.entropy.toFixed(3) + ' bits/byte）') + '</span>' : '') +
     (data.container ? '<span><b>封包容器:</b> ' + data.container.stride + ' bytes/record × ' +
        data.container.records + '，framing ' + data.container.framing_width + 'B + payload ' +
        data.container.payload_width + 'B（已去框，' + data.container.payload_bytes +
        ' bytes）</span>' : '') +
     (data.detected_format ? '<span><b>格式:</b> ' + escapeHtml(data.detected_format) + '</span>' : '') +
-    (data.archive ? '<span><b>來源:</b> ' + escapeHtml(data.archive.file) + ' 內的 ' +
-      escapeHtml(data.archive.member) + '（壓縮檔共 ' + data.archive.members +
-      ' 個檔案，只分析這一個）</span>' : '');
+    (data.archive ? '<span><b>來源:</b> ' + escapeHtml(data.archive.file) +
+      (data.archive.member ? ' 內的 ' + escapeHtml(data.archive.member) : '') +
+      (data.archive.images ? '（更新包，安裝腳本寫入的 ' + data.archive.images +
+        ' 個映像全部已分析）' : '（壓縮檔共 ' + data.archive.members +
+        ' 個檔案，只分析這一個）') + '</span>' : '') +
+    (data.archive && data.archive.not_analysed.length ? '<span><b>未分析:</b> ' +
+      data.archive.not_analysed.map(escapeHtml).join('；') + '</span>' : '');
 
   const notice = document.getElementById('notice');
   notice.classList.remove('show');
@@ -1515,7 +1520,11 @@ def analyze_bytes(filename, data, vendor_uploads=None, progress=None):
         "vendor_errors": vendor_errors,
         "build_maps": build_map_findings(result["build"]),
         "archive": ({"file": archive["archive"], "member": archive["member"],
-                     "members": archive["members"]} if archive else None),
+                     "members": archive["members"],
+                     "images": len(archive["images"]),
+                     "not_analysed": (archive.get("beside", [])
+                                      + archive["unopened"])[:8]}
+                    if archive else None),
     }
 
 

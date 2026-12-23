@@ -58,7 +58,7 @@ import vendor_sbom
 import build_map
 
 TOOL_NAME = "fw2sbom"
-TOOL_VERSION = "1.25.0"
+TOOL_VERSION = "1.26.0"
 
 MAX_FILE_SIZE = 512 * 1024 * 1024  # refuse anything over 512 MiB
 MAX_EVIDENCE_PER_COMPONENT = 8     # cap evidence entries kept per component
@@ -395,6 +395,37 @@ def analyze_mcs51(data):
     return result
 
 
+# Function entry `push bp; mov bp, sp`, and a frame closed by a FAR return.
+X86_16_ENTRY = b"\x55\x8b\xec"
+X86_16_FAR_EXIT = re.compile(rb"(?:\x5d|\xc9)(?:\xcb|\xca..)", re.S)
+X86_16_MIN = 16
+
+
+def analyze_x86_16(data):
+    """Heuristic 16-bit x86 detection on a raw image.
+
+    Display controllers were built round an 80186 core for a decade. Its
+    compilers open a function the way 32-bit ones do, so the entry sequence
+    alone would also match a PC program; what 32-bit code does not do is leave
+    a function with a far return. Both are asked for, in number.
+    """
+    result = {"looks_like_x86_16": False, "details": [], "entries": 0, "exits": 0}
+    head = data[:4 * 1024 * 1024]
+    result["entries"] = head.count(X86_16_ENTRY)
+    if result["entries"] < X86_16_MIN:
+        return result
+    result["exits"] = len(X86_16_FAR_EXIT.findall(head))
+    result["looks_like_x86_16"] = (
+        result["exits"] >= X86_16_MIN and result["exits"] * 8 >= result["entries"]
+        # Random bytes produce the exit pattern once in 32 KiB; code, far more.
+        and result["exits"] * 4096 >= len(head) and data[:2] != b"MZ"
+        and data[:4] != b"\x7fELF")
+    result["details"].append(
+        f"{result['entries']} function entries (push bp; mov bp, sp) and "
+        f"{result['exits']} far returns from a stack frame")
+    return result
+
+
 def analyze_mips_be(data):
     """Heuristic big-endian MIPS detection on a raw image.
 
@@ -422,6 +453,79 @@ def analyze_mips_be(data):
 
 LEADING_IMAGE_MAGICS = ((b"hsqs", "SquashFS image"), (b"UBI#", "UBI image"),
                         (b"\xd0\x0d\xfe\xed", "U-Boot FIT image"))
+
+
+def package_overview(package):
+    """What run_analysis measures on a single image, for an update package.
+
+    A package has no instruction set, entropy or framing of its own: it is a
+    zip. Measuring the zip would describe its compression, so each image is
+    judged by itself and the headline says that is what was done.
+    """
+    count = len(package["images"])
+    opacity = dict(analyze_opacity(bytes(256)))
+    opacity.update(opaque=False, compression=None, verdict="update package",
+                   entropy=0.0, unmeasured=True, reasons=[
+                       f"an update package of {count} images; each one is "
+                       "judged separately, and the container itself is not "
+                       "measured"])
+    return opacity
+
+
+def merge_package_hits(segments, rootfs, rootfs_hits):
+    """Hits for an update package: one per component *and version*.
+
+    Within one image a library is one component. Across the images of a
+    package it need not be: the recovery system and the application often
+    carry different releases of the same library, and keeping one of the two
+    would hide the other from whoever matches this against advisories. A
+    sighting without a version stays its own entry for the same reason - it
+    must not borrow the version found in another image.
+    """
+    images = {}
+    for segment in segments:
+        images.setdefault(segment.get("package_member"), []).append(segment)
+    primary = (rootfs or {}).get("segment") or {}
+    merged = {}
+    for member, inside in images.items():
+        hits = merge_segment_hits(inside)
+        if rootfs and primary.get("package_member") == member:
+            hits = merge_hit_lists(hits, rootfs_hits)
+            hits = drop_parts_of_a_whole(hits, rootfs)
+        else:
+            hits = drop_parts_of_a_whole(hits, None)
+        for hit in hits:
+            key = (hit["sig"]["name"], hit["version"])
+            known = merged.get(key)
+            if known is None:
+                hit["images"] = [member]
+                merged[key] = hit
+                continue
+            best, other = ((hit, known)
+                           if hit["confidence"] > known["confidence"]
+                           else (known, hit))
+            best["images"] = known["images"] + [member]
+            best["segments"] = list(dict.fromkeys(
+                known.get("segments", []) + hit.get("segments", [])))
+            if best.get("files") or other.get("files"):
+                best["files"] = sorted(set(best.get("files", []))
+                                       | set(other.get("files", [])))
+            merged[key] = best
+    return sorted(merged.values(), key=lambda h: -h["confidence"])
+
+
+def package_standards(segments):
+    """Embedded standard data in a package's images, one entry per name."""
+    found = {}
+    for segment in segments:
+        content = segment.get("content")
+        if segment["kind"] in ("filesystem", "package-copy") or not content:
+            continue
+        for item in detect_embedded_standards(content, False):
+            if item["name"] not in found:
+                found[item["name"]] = dict(item, evidence=[
+                    f"{text} (in {segment['label']})" for text in item["evidence"]])
+    return list(found.values())
 
 
 def recognised_firmware(data):
@@ -481,10 +585,13 @@ def analyze_architecture(data):
     cortex = analyze_cortex_m(data)
     mcs51 = {"looks_like_mcs51": False, "details": [], "vectors": []}
     mips = {"looks_like_mips_be": False, "details": [], "returns": 0}
+    x86_16 = {"looks_like_x86_16": False, "details": []}
     if not cortex["looks_like_cortex_m"]:
         mcs51 = analyze_mcs51(data)
         if not mcs51["looks_like_mcs51"]:
             mips = analyze_mips_be(data)
+            if not mips["looks_like_mips_be"]:
+                x86_16 = analyze_x86_16(data)
 
     # Two formats write their instruction set down. A PC BIOS carries it in the
     # PE header of every module it contains; an Espressif image carries a chip
@@ -525,6 +632,8 @@ def analyze_architecture(data):
         architecture, label = "mcs-51", "MCS-51 / 8051"
     elif mips["looks_like_mips_be"]:
         architecture, label = "mips-be", "MIPS (big-endian)"
+    elif x86_16["looks_like_x86_16"]:
+        architecture, label = "x86-16", "x86 (16-bit, real mode)"
     else:
         architecture, label = None, None
 
@@ -540,10 +649,12 @@ def analyze_architecture(data):
         "details": declared
                    + [f"cortex-m: {d}" for d in cortex["details"]]
                    + [f"mcs-51: {d}" for d in mcs51["details"]]
-                   + [f"mips-be: {d}" for d in mips["details"]],
+                   + [f"mips-be: {d}" for d in mips["details"]]
+                   + [f"x86-16: {d}" for d in x86_16["details"]],
         "cortex_m": cortex,
         "mcs51": mcs51,
         "mips_be": mips,
+        "x86_16": x86_16,
     }
 
 
@@ -1184,12 +1295,20 @@ def summarise_opacity(segments, whole_image):
     """
     judged = [s for s in segments
               if s.get("opacity") and not s.get("blank")]
-    if not judged:
-        return whole_image
-
     opaque = [s for s in judged if s["opacity"]["opaque"]]
     if not opaque:
-        return whole_image
+        read = [s for s in segments
+                if s["kind"] == "filesystem" or s.get("expanded")]
+        unread = any(s.get("unread_reason") for s in segments)
+        if not (whole_image and whole_image.get("opaque") and read) or unread:
+            return whole_image
+        # Compressed as delivered, and every part of it was opened. Finding
+        # no known component in it is a result, not a failure to look.
+        return dict(whole_image, opaque=False, verdict="mixed",
+                    original_verdict=whole_image["verdict"],
+                    reasons=list(whole_image["reasons"]) + [
+                        "every region was opened, so the image is not opaque; "
+                        "the measurement above describes how it is packed"])
 
     worst = max(opaque, key=lambda s: s["opacity"]["entropy"])
     summary = dict(worst["opacity"])
@@ -1387,7 +1506,7 @@ def confidence_level(c):
 # --------------------------------------------------------------------------- #
 
 def analyze_segments(payload, min_str_len=6, verbose=False, architecture=None,
-                     progress=None):
+                     progress=None, package=None):
     """Split a payload into containers and analyse each one separately.
 
     A flat microcontroller image produces exactly one segment covering the
@@ -1403,7 +1522,11 @@ def analyze_segments(payload, min_str_len=6, verbose=False, architecture=None,
     report = progress or (lambda *_a, **_k: None)
     log_fn = (lambda msg: log(msg, verbose)) if verbose else None
     report(0.0, {"kind": "walk"})
-    segments, warnings = container.walk(payload, verbose, log_fn)
+    if package:
+        segments, warnings = container.walk_package(payload, package["images"],
+                                                    verbose, log_fn)
+    else:
+        segments, warnings = container.walk(payload, verbose, log_fn)
     # Judging every segment's entropy is its own real share of the work - on a
     # BIOS it is most of it, a 16 MB decompressed volume measured byte by byte
     # - and leaving it unreported held the bar still for 4.5 seconds.
@@ -1411,7 +1534,8 @@ def analyze_segments(payload, min_str_len=6, verbose=False, architecture=None,
 
     # Nothing recognised: treat the payload as one segment, exactly as the
     # tool did before containers existed.
-    if not segments or all(seg["kind"] == "unclaimed" for seg in segments):
+    if not package and (not segments or all(seg["kind"] == "unclaimed"
+                                            for seg in segments)):
         segments = [{"kind": "image", "offset": 0, "length": len(payload),
                      "label": "firmware image", "content": payload,
                      "expanded": False, "warnings": []}]
@@ -1689,6 +1813,19 @@ def choose_rootfs(segments):
 MAX_UNREAD_LISTED = 3
 
 
+def describe_not_scanned(segment):
+    """One line on the files a size cap left out of the signature scan."""
+    files = segment["not_scanned"]
+    largest = sorted(files, key=lambda path: -files[path])[:MAX_UNREAD_LISTED]
+    return (f"{len(files)} file(s), {sum(files.values())} bytes, in "
+            f"{segment['label']} were listed but not searched for components "
+            f"(over the {container.MAX_SCAN_FILE_BYTES >> 20} MiB per-file or "
+            f"{container.MAX_SCAN_BYTES >> 20} MiB total limit): "
+            + ", ".join(largest)
+            + (f" and {len(files) - len(largest)} more"
+               if len(files) > len(largest) else ""))
+
+
 def unread_files_segment(filesystem, unread):
     """A segment standing for the files of a filesystem that could not be read.
 
@@ -1723,14 +1860,78 @@ def secondary_filesystem_hits(segment, min_str_len=6, verbose=False):
         segment["warnings"].append(f"filesystem could not be walked: {e}")
         return []
     scan = {"image": image, "files": files, "binaries": {}}
+    # A second system - the other half of an A/B pair, a recovery image, the
+    # application partition - may keep its own package database, and that is
+    # better evidence than any string in its files.
+    try:
+        described = (container.read_package_database(image, files)
+                     or container.read_os_release(image, files))
+    except container.FILESYSTEM_ERRORS as e:
+        described = None
+        segment["warnings"].append(f"package database could not be read: {e}")
+    if described:
+        segment["files"] = files
+        scan = container.inspect_filesystem(segment, verbose) or scan
+        segment["inventory"] = scan
     hits = scan_rootfs_files(scan, min_str_len, verbose)
     if scan.get("unread_files"):
         segment["unread_files"] = scan["unread_files"]
+    segment["not_scanned"] = scan.get("not_scanned")
     for hit in hits:
         hit["filesystem"] = segment["label"]
     if hits:
         log(f"{segment['label']}: {len(hits)} component(s) from its files",
             verbose)
+    return hits
+
+
+def version_key(hits):
+    """How to group sightings of the same component: -> key(hit).
+
+    One firmware can hold two releases of one library: the shared object, and
+    an older copy linked into a program nobody rebuilt. Those are two
+    components with two sets of advisories, and reporting one of them hides
+    the other. So when two or more versions are positively stated, each is its
+    own group, under (name, version).
+
+    Everything else is (name, None): all sightings when there are not two such
+    versions, and otherwise the ones that do not say which they are - no
+    version found, an inferred one, or one read in a text file, where it is
+    somebody's note about a component and not the component's own banner.
+    """
+    def stated(hit):
+        return bool(hit["version"] and not hit.get("version_inferred")
+                    and not hit.get("text_only"))
+
+    versions = {}
+    for hit in hits:
+        if stated(hit):
+            versions.setdefault(hit["sig"]["name"], set()).add(hit["version"])
+
+    def key(hit):
+        name = hit["sig"]["name"]
+        several = len(versions.get(name, ())) > 1
+        return name, hit["version"] if several and stated(hit) else None
+    return key
+
+
+def settle_versions(merged):
+    """The hits of a {version_key: hit} table, best first.
+
+    Where a component has several versions, the sightings that state none are
+    not a further component: they are noted on the best-evidenced one.
+    """
+    several = {name for name, version in merged if version is not None}
+    hits = [hit for (name, version), hit in merged.items()
+            if version is not None or name not in several]
+    hits.sort(key=lambda h: -h["confidence"])
+    for name in several:
+        loose = merged.get((name, None))
+        if loose:
+            best = next(h for h in hits if h["sig"]["name"] == name)
+            best["version_unclear_in"] = sorted(
+                set(best.get("version_unclear_in", []))
+                | set(loose.get("files") or loose.get("segments") or []))
     return hits
 
 
@@ -1744,7 +1945,7 @@ def scan_rootfs_files(rootfs, min_str_len=6, verbose=False, progress=None):
     """
     if not rootfs:
         return []
-    best = {}
+    found = []
     files = bytes_read = 0
     for path, blob in container.unclaimed_files(
             rootfs, (lambda m: log(m, verbose)) if verbose else None,
@@ -1759,19 +1960,20 @@ def scan_rootfs_files(rootfs, min_str_len=6, verbose=False, progress=None):
         kind = ("an executable" if elf.looks_like_elf(blob[:20])
                 else "a non-executable file")
         for hit in match_signatures(extract_strings(blob, min_str_len)):
-            name = hit["sig"]["name"]
             hit["file"] = path
             hit["file_kind"] = kind
-            previous = best.get(name)
-            if previous is None or hit["confidence"] > previous["confidence"] \
-                    or (hit["version"] and not previous["version"]):
-                hit["files"] = sorted(set((previous or {}).get("files", []))
-                                      | {path})
-                best[name] = hit
-            else:
-                previous["files"] = sorted(set(previous.get("files", []))
-                                           | {path})
-    hits = sorted(best.values(), key=lambda h: -h["confidence"])
+            hit["text_only"] = b"\0" not in blob[:4096]
+            found.append(hit)
+    best, key = {}, version_key(found)
+    for hit in found:
+        path, previous = hit["file"], best.get(key(hit))
+        if previous is None or hit["confidence"] > previous["confidence"] \
+                or (hit["version"] and not previous["version"]):
+            hit["files"] = sorted(set((previous or {}).get("files", [])) | {path})
+            best[key(hit)] = hit
+        else:
+            previous["files"] = sorted(set(previous["files"]) | {path})
+    hits = settle_versions(best)
     if files:
         log(f"rootfs: scanned {files} unclaimed file(s) ({bytes_read} bytes), "
             f"{len(hits)} component(s) matched", verbose)
@@ -1781,16 +1983,17 @@ def scan_rootfs_files(rootfs, min_str_len=6, verbose=False, progress=None):
 
 
 def merge_segment_hits(segments):
-    """One component per name, carrying evidence from every segment it is in.
+    """One component per version, carrying evidence from every segment it is in.
 
     A library linked into both the kernel and a userland binary is one
     component, not two; but which segments it was found in is evidence worth
     keeping, so the occurrences list names all of them.
     """
     merged = {}
+    key = version_key([h for s in segments for h in s.get("hits", [])])
     for segment in segments:
         for hit in segment.get("hits", []):
-            name = hit["sig"]["name"]
+            name = key(hit)
             hit = dict(hit)
             hit["segment"] = segment["label"]
             hit["segment_offset"] = segment["offset"]
@@ -1809,7 +2012,7 @@ def merge_segment_hits(segments):
                 existing["version"] = hit["version"]
                 if hit.get("version_inferred"):
                     existing["version_inferred"] = hit["version_inferred"]
-    return sorted(merged.values(), key=lambda h: -h["confidence"])
+    return settle_versions(merged)
 
 
 # The reset code Keil's STARTUP.A51 assembles to: clear IDATA with a DJNZ loop,
@@ -1874,9 +2077,10 @@ def merge_hit_lists(primary, extra):
     is one component; the file path is worth keeping either way, because it
     is the more useful of the two locations.
     """
-    merged = {hit["sig"]["name"]: hit for hit in primary}
+    key = version_key(list(primary) + list(extra))
+    merged = {key(hit): hit for hit in primary}
     for hit in extra:
-        name = hit["sig"]["name"]
+        name = key(hit)
         previous = merged.get(name)
         if previous is None:
             merged[name] = hit
@@ -1892,7 +2096,7 @@ def merge_hit_lists(primary, extra):
         elif hit["version"] and not previous["version"]:
             previous["version"] = hit["version"]
             previous.pop("version_inferred", None)
-    return sorted(merged.values(), key=lambda h: -h["confidence"])
+    return settle_versions(merged)
 
 
 def uefi_inventory(segments):
@@ -2064,6 +2268,34 @@ def espressif_components(segments):
     return found
 
 
+def secondary_packages(segments, packages):
+    """Packages of the filesystems that are not the rootfs.
+
+    A package at the same version as one already listed is that package again:
+    an A/B pair normally differs in little or nothing.
+    """
+    seen = {(p["name"], p["version"], p["manager"]) for p in packages}
+    extra = []
+    for segment in segments:
+        for package in packages_to_components(segment.get("inventory")):
+            key = (package["name"], package["version"], package["manager"])
+            if key not in seen:
+                seen.add(key)
+                extra.append(dict(package, filesystem=segment["label"]))
+    return extra
+
+
+def os_releases(rootfs, segments):
+    """Every distribution the image names, the root filesystem's first."""
+    found = []
+    for system in [rootfs] + [s.get("inventory") for s in segments or []]:
+        release = (system or {}).get("os_release")
+        if release and all((release["name"], release["version"])
+                           != (r["name"], r["version"]) for r in found):
+            found.append(release)
+    return found
+
+
 def packages_to_components(rootfs):
     """Turn an on-image package database into component records.
 
@@ -2232,9 +2464,29 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
         fw_props.append({
             "name": "fw2sbom:delivered_in_archive",
             "value": f"{wrapper['archive']} ({wrapper['kind']}): this document "
-                     f"describes its member '{wrapper['member']}'"
+                     + (f"describes the {len(wrapper['images'])} images its "
+                        "installer writes" if wrapper["member"] is None else
+                        f"describes its member '{wrapper['member']}'")
                      + (f"; the other {others} file(s) in the archive were "
                         "not analysed" if others else "")})
+        for note in wrapper.get("beside") or ():
+            fw_props.append({"name": "fw2sbom:firmware_beside_the_package",
+                             "value": f"not analysed: {note}"})
+        if wrapper.get("unopened"):
+            # Left closed on purpose, and said so: an archive nobody opened
+            # must not pass for one with nothing in it.
+            fw_props.append({
+                "name": "fw2sbom:archives_not_opened",
+                "value": "; ".join(wrapper["unopened"][:16])})
+    for segment in segments or []:
+        record = segment.get("package_image")
+        if record:
+            fw_props.append({
+                "name": "fw2sbom:package_image",
+                "value": f"{record['name']}, {record['size']} bytes, SHA-256 "
+                         f"{record['sha256']}"
+                         + (f"; identical to {record['same_as']}, read once"
+                            if record["same_as"] else "")})
     for segment in segments or []:
         chain = segment.get("vendor_container")
         if not chain:
@@ -2311,6 +2563,10 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
         for warning in segment.get("warnings", [])[:2]:
             detail += f" [{warning}]"
         fw_props.append({"name": f"fw2sbom:segment_{i}", "value": detail})
+        passed_over = segment.get("not_scanned")
+        if passed_over:
+            fw_props.append({"name": "fw2sbom:files_not_scanned",
+                             "value": describe_not_scanned(segment)})
     if rootfs:
         fw_props.append({"name": "fw2sbom:rootfs_files",
                          "value": str(rootfs["file_count"])})
@@ -2365,7 +2621,9 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
         ] + ([
             {"name": "fw2sbom:payload_verdict_before_reconciliation",
              "value": opacity["original_verdict"]},
-        ] if opacity.get("original_verdict") else []) + [
+        ] if opacity.get("original_verdict") else [])
+        # An update package was never measured as a whole; its images were.
+        fw_props += [] if opacity.get("unmeasured") else [
             {"name": "fw2sbom:payload_entropy_bits_per_byte",
              "value": str(opacity["entropy"])},
             {"name": "fw2sbom:payload_longest_identical_run",
@@ -2426,6 +2684,15 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
         }
         if sig.get("supplier"):
             comp["supplier"] = {"name": sig["supplier"]}
+        if hit.get("version_unclear_in"):
+            comp["properties"].append(
+                {"name": "fw2sbom:also_found_without_a_clear_version",
+                 "value": ", ".join(
+                     hit["version_unclear_in"][:MAX_EVIDENCE_PER_COMPONENT])})
+        if hit.get("images"):
+            comp["properties"].append(
+                {"name": "fw2sbom:found_in_images",
+                 "value": ", ".join(hit["images"])})
         if hit.get("segments"):
             comp["properties"].append(
                 {"name": "fw2sbom:found_in_segments",
@@ -2561,6 +2828,9 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
             comp["cpe"] = package["cpe"]
             comp["properties"].append({"name": "fw2sbom:cpe_source",
                                        "value": "declared-in-package-database"})
+        if package.get("filesystem"):
+            comp["properties"].append({"name": "fw2sbom:found_in_segments",
+                                       "value": package["filesystem"]})
         if package.get("source"):
             comp["properties"].append({"name": "fw2sbom:source_package",
                                        "value": package["source"]})
@@ -2579,9 +2849,8 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
         dep_refs.append(ref)
 
     # The distribution itself, when the rootfs names it.
-    release = (rootfs or {}).get("os_release")
-    if release:
-        ref = "operating-system"
+    for index, release in enumerate(os_releases(rootfs, segments), 1):
+        ref = "operating-system" + (f"-{index}" if index > 1 else "")
         detail = [f"{k} = {v}" for k, v in sorted(release["fields"].items())]
         components.append({
             "type": "operating-system",
@@ -2675,7 +2944,9 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
             {"name": "fw2sbom:build_map_objects",
              "value": str(len(item["objects"]))},
         ]
-        existing = by_name.get(item["name"])
+        existing = next((c for c in components if c["name"] == item["name"]
+                         and c.get("version") == item["version"]),
+                        by_name.get(item["name"]))
         if existing:
             existing["evidence"]["identity"].append(
                 {"field": "name", "confidence": conf, "methods": [method]})
@@ -3078,22 +3349,28 @@ def _dependency_graph(root_ref, dep_refs, packages, rootfs):
     used, and a package with neither simply has no outgoing edges rather than
     an invented one.
     """
-    by_name = {}
+    # Two systems in one image can hold the same package at two versions, so a
+    # dependency is looked up among the packages of its own filesystem. One
+    # that was the same in both is listed once, under the first.
+    refs, shared = {}, {}
     for i, package in enumerate(packages, 1):
-        by_name[package["name"]] = f"package-{i}-{package['name']}"
+        ref = f"package-{i}-{package['name']}"
+        refs[package.get("filesystem"), package["name"]] = ref
+        shared.setdefault(package["name"], ref)
 
     edges = {ref: set() for ref in dep_refs}
     if packages:
         resolved = (rootfs or {}).get("binaries", {}).get(
             "package_dependencies", {})
         for package in packages:
-            ref = by_name[package["name"]]
+            where = package.get("filesystem")
+            ref = refs[where, package["name"]]
             for target in package.get("depends") or []:
-                target_ref = by_name.get(target)
+                target_ref = refs.get((where, target)) or shared.get(target)
                 if target_ref and target_ref != ref:
                     edges[ref].add(target_ref)
-            for target in resolved.get(package["name"], []):
-                target_ref = by_name.get(target)
+            for target in (() if where else resolved.get(package["name"], [])):
+                target_ref = refs.get((where, target)) or shared.get(target)
                 if target_ref and target_ref != ref:
                     edges[ref].add(target_ref)
 
@@ -3111,8 +3388,12 @@ def build_evidence_context(filename, data, payload, arm_info, container,
     """
     matched = {h["sig"]["name"] for h in hits}
     signatures = get_signatures()
-    magics = evidence_report.scan_magics(payload)
+    magics = evidence_report.scan_magics(payload) if payload else []
     banks = evidence_report.analyze_banks(payload)
+    # The payload of an update package is its images, each analysed by itself.
+    # Listing whole-image checks it never went through as "not found" would
+    # record tests that were not run.
+    single = bool(payload)
     return {
         "filename": filename,
         "data": data,
@@ -3137,13 +3418,14 @@ def build_evidence_context(filename, data, payload, arm_info, container,
              any(s["name"] == "vesa-e-edid" for s in standards)),
             ("VESA MCCS / DDC-CI capability string",
              any(s["name"] == "vesa-mccs" for s in standards)),
+        ] + ([] if not single else [
             ("ARM Cortex-M vector table", arm_info["looks_like_cortex_m"]),
             ("MCS-51 vector table + opcode profile",
              arm_info.get("mcs51", {}).get("looks_like_mcs51", False)),
             ("Big-endian MIPS function returns",
              arm_info.get("mips_be", {}).get("looks_like_mips_be", False)),
             ("Packetized record framing", container is not None),
-        ],
+        ]),
         "vendor_hint": None,
         "firmware_version": None,
         "n_confirmed": len(hits),
@@ -3262,8 +3544,11 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
     data = source["data"]
     progress = progress or Progress()
 
+    archive = source.get("archive") or {}
+    package = archive if archive.get("package") else None
+
     progress.enter("reading")
-    container = None if no_deframe else detect_packet_container(
+    container = None if no_deframe or package else detect_packet_container(
         data, verbose, progress=progress.span(0.0, 1.0))
     payload = deframe(data, container) if container else data
     if container:
@@ -3272,7 +3557,8 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
             verbose)
 
     progress.enter("architecture")
-    arm_info = analyze_architecture(payload)
+    # A package is a zip: it has no instruction set or entropy of its own.
+    arm_info = analyze_architecture(b"" if package else payload)
     log(f"architecture: {arm_info['label'] or 'not identified'}", verbose)
     for detail in arm_info["details"]:
         log(f"  {detail}", verbose)
@@ -3285,17 +3571,20 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
                       else arm_info["label"])
 
     progress.enter("entropy")
-    opacity = analyze_opacity(payload, plaintext_arch,
-                              progress=progress.span(0.0, 1.0))
+    opacity = package_overview(package) if package else analyze_opacity(
+        payload, plaintext_arch, progress=progress.span(0.0, 1.0))
     log(f"payload verdict: {opacity['verdict']} "
         f"(entropy {opacity['entropy']:.3f} bits/byte)", verbose)
 
-    standards = detect_embedded_standards(payload, verbose)
+    standards = [] if package else detect_embedded_standards(payload, verbose)
 
     progress.enter("segments")
     segments, rootfs, seg_warnings = analyze_segments(
         payload, min_str_len, verbose, plaintext_arch,
-        progress=progress.span(0.0, 0.85))
+        progress=progress.span(0.0, 0.85), package=package)
+    if package:
+        standards = package_standards(segments)
+        payload = b""                   # nothing below may measure the zip
     for warning in seg_warnings:
         log(f"container warning: {warning}", True)
 
@@ -3304,17 +3593,22 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
     log(f"extracted {len(strings)} strings across {len(segments)} segment(s) "
         f"(min length {min_str_len})", verbose)
 
-    hits = merge_segment_hits(segments)
-    hits = merge_hit_lists(hits, scan_rootfs_files(
-        rootfs, min_str_len, verbose, progress=progress.span(0.85, 1.0)))
+    rootfs_hits = scan_rootfs_files(
+        rootfs, min_str_len, verbose, progress=progress.span(0.85, 1.0))
+    hits = (merge_package_hits(segments, rootfs, rootfs_hits) if package else
+            merge_hit_lists(merge_segment_hits(segments), rootfs_hits))
+    if rootfs:
+        rootfs["segment"]["not_scanned"] = rootfs.get("not_scanned")
     if rootfs and rootfs.get("unread_files"):
         segments.append(unread_files_segment(rootfs["segment"],
                                              rootfs["unread_files"]))
-    hits = drop_parts_of_a_whole(hits, rootfs)
+    if not package:                     # done image by image above
+        hits = drop_parts_of_a_whole(hits, rootfs)
     keil = keil_c51_hit(payload, arm_info)
     if keil:
         hits = merge_hit_lists(hits, [keil])
     packages = packages_to_components(rootfs)
+    packages += secondary_packages(segments, packages)
     for hit in hits:
         log(f"match: {hit['sig']['name']} confidence={hit['confidence']} "
             f"version={hit['version']}", verbose)
@@ -3329,7 +3623,8 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
     # image and against everything the image expanded to.
     build = build_map.reconcile(
         build_maps, [payload] + [s["content"] for s in segments
-                                 if s.get("expanded") and s["content"]],
+                                 if (package or s.get("expanded"))
+                                 and s["content"]],
         log=lambda m: log(m, True))
     linked = [{"name": c["name"], "version": c["version"], "purl": c["purl"]}
               for c in build_map.components(build)]
@@ -3468,8 +3763,11 @@ def analyze_to_files(path, stem, out_dir, fmt="both", pretty=False,
     release = (rootfs.get("os_release") or {}).get("description", "")
     return {"components": len(components) - opaque, "opaque": opaque,
             "architecture": architecture, "distribution": release,
-            "format": (f"{source['format']} (from {archive['kind']} member "
-                       f"{archive['member']})" if archive else source["format"]),
+            "format": (source["format"] if not archive
+                       else f"update package of {len(archive['images'])} images"
+                       if archive.get("package") else
+                       f"{source['format']} (from {archive['kind']} member "
+                       f"{archive['member']})"),
             "sha256": hashlib.sha256(received).hexdigest(),
             "bytes": size, "outputs": written}
 
@@ -3663,11 +3961,17 @@ def main(argv=None):
     except archive_input.ArchiveError as e:
         die(str(e))
     if archive:
-        print(f"[fw2sbom] archive: analysing '{archive['member']}' "
-              f"({len(delivered)} bytes) from {archive['archive']}, which "
-              f"holds {archive['members']} file(s)"
+        print(f"[fw2sbom] archive: analysing "
+              + (f"'{archive['member']}' ({len(delivered)} bytes) from "
+                 if archive["member"] else "")
+              + f"{archive['archive']}, which holds {archive['members']} file(s)"
               + (f"; recognised as {archive['recognised']}"
                  if archive["recognised"] else ""), file=sys.stderr)
+        for note in archive.get("beside") or ():
+            print(f"[fw2sbom] beside the package, not analysed: {note}",
+                  file=sys.stderr)
+        for note in archive.get("unopened") or ():
+            print(f"[fw2sbom] not opened: {note}", file=sys.stderr)
 
     # A toolchain hands out .elf, a flashing tool hands out .hex or .s19, and a
     # raw .bin is the form you have to know to ask for. Reassemble whichever
@@ -3701,6 +4005,9 @@ def main(argv=None):
     hits, packages = result["hits"], result["packages"]
     vendor, bom = result["vendor"], result["bom"]
 
+    if args.dump_payload and archive and archive.get("package"):
+        die("--dump-payload needs a single image; this is an update package "
+            f"of {len(archive['images'])}. Choose one by extracting it")
     if args.dump_payload:
         try:
             with open(args.dump_payload, "wb") as f:
@@ -3784,8 +4091,8 @@ def main(argv=None):
         print(f"[fw2sbom] architecture: {rootfs_arch} (from ELF headers in the "
               "root filesystem)", file=sys.stderr)
 
-    total = len(hits) + len(standards) + len(packages) + (1 if rootfs and
-                                                          rootfs.get("os_release") else 0)
+    total = len(hits) + len(standards) + len(packages) + len(
+        os_releases(rootfs, segments))
     declared = sum(len(e["components"]) for e in vendor)
     total += len(espressif_components(segments))
     total += len(uefi_components(segments))
@@ -3856,11 +4163,13 @@ def main(argv=None):
                  else "not expanded")
         print(f"[fw2sbom] segment 0x{segment['offset']:08x} "
               f"{segment['label']} ({state})", file=sys.stderr)
+    for segment in segments:
+        if segment.get("not_scanned"):
+            print(f"[fw2sbom] {describe_not_scanned(segment)}", file=sys.stderr)
     described = detected_format(source, segments)
     if described:
         print(f"[fw2sbom] format: {described}", file=sys.stderr)
-    if rootfs and rootfs.get("os_release"):
-        release = rootfs["os_release"]
+    for release in os_releases(rootfs, segments):
         print(f"[fw2sbom] distribution: {release['description']}", file=sys.stderr)
     chain = next((s["vendor_container"] for s in segments
                   if s.get("vendor_container")), None)
@@ -3887,7 +4196,9 @@ def main(argv=None):
                   "not enumerated", file=sys.stderr)
 
     if packages:
-        database = rootfs["packages"]
+        database = next(system["packages"] for system in
+                        [rootfs] + [s.get("inventory") for s in segments]
+                        if (system or {}).get("packages"))
         versioned = sum(1 for p in packages if p["version"])
         licensed = sum(1 for p in packages if p.get("license"))
         declared_cpe = sum(1 for p in packages if p.get("cpe"))

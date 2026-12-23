@@ -55,6 +55,7 @@ SIZE_MASK = 0xFFFFFF
 MAX_DEPTH = 64                  # deeper than any real rootfs
 MAX_ENTRIES = 200_000           # a big rootfs has a few thousand
 MAX_FILE_BYTES = 64 * 1024 * 1024
+MAX_BLOCKS = 1 << 18             # a listing entry; the file itself may be refused
 MAX_TOTAL_READ = 512 * 1024 * 1024
 
 # Decompressed fragment blocks held for reuse. Each is at most one block, so
@@ -205,7 +206,7 @@ class SquashFS:
                         offset=off, size=size)
             count = (size // self.block_size if fragment != NO_FRAGMENT
                      else (size + self.block_size - 1) // self.block_size)
-            if count < 0 or count > MAX_FILE_BYTES // max(1, self.block_size) + 1:
+            if count < 0 or count > MAX_BLOCKS:
                 raise SquashFSError(f"implausible block count {count}")
             raw = self._read_metadata(start, offset, header_len + 4 * count)
             node["block_sizes"] = list(
@@ -573,7 +574,7 @@ class SquashFS3(SquashFS):
                         offset=off, size=size)
             count = (size // self.block_size if fragment != NO_FRAGMENT
                      else (size + self.block_size - 1) // self.block_size)
-            if count > MAX_FILE_BYTES // self.block_size + 1:
+            if count > MAX_BLOCKS:
                 raise SquashFSError(f"implausible block count {count}")
             raw = self._read_metadata(start, offset, header_len + 4 * count)
             if len(raw) < header_len + 4 * count:

@@ -161,8 +161,11 @@ class Ext:
                   + group * self.desc_size)
             if at + self.desc_size > len(self.data):
                 raise ExtError(f"group descriptor {group} lies past the image")
-            lo, = struct.unpack_from("<I", self.data, at + 8)
-            hi = (struct.unpack_from("<I", self.data, at + 0x28)[0]
+            # Sliced, not unpacked in place: `data` may be a sparse image's
+            # view of a partition, which is not a buffer.
+            entry = self.data[at:at + self.desc_size]
+            lo, = struct.unpack_from("<I", entry, 8)
+            hi = (struct.unpack_from("<I", entry, 0x28)[0]
                   if self.desc_size >= 64 else 0)
             self._inode_tables[group] = lo | (hi << 32)
         return self._inode_tables[group]

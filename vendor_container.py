@@ -217,7 +217,83 @@ def parse_frm(data):
     }
 
 
-PARSERS = (parse_trx, parse_chk, parse_shrs, parse_bneg, parse_frm)
+def parse_android_boot(data):
+    """An Android boot image (`ANDROID!`), or None.
+
+    Used well beyond Android: the bootloader wants it, whatever the kernel
+    inside goes on to run. Only the header page is claimed.
+    """
+    if len(data) < 640 or data[:8] != b"ANDROID!":
+        return None
+    kernel, _kernel_at, ramdisk, _ramdisk_at, second, _second_at, _tags, page \
+        = struct.unpack_from("<8I", data, 8)
+    if page not in (2048, 4096, 8192, 16384) or not kernel:
+        return None
+    parts, at = [], page
+    for name, size in (("kernel", kernel), ("ramdisk", ramdisk), ("second", second)):
+        if not size:
+            continue
+        if at + size > len(data):
+            return None
+        parts.append({"index": len(parts), "name": name, "offset": at,
+                      "length": size})
+        at += (size + page - 1) // page * page
+    return {"format": "android-boot", "label": "Android boot image",
+            "vendors": "Android bootloaders", "header_length": page,
+            "parts": parts, "notes": []}
+
+
+# --- Trident (TV SoC) ------------------------------------------------------- #
+# Written from one television's update package. The kernel wrapper is 544
+# bytes: a build tag, its own total length, the platform name and the kernel
+# command line. The length field is what makes it more than a word at offset
+# 16: it has to be the size of the file.
+TRIDENT_HEADER_SIZE = 544
+
+
+def parse_trident_kernel(data):
+    """A Trident kernel image, or None."""
+    if len(data) < TRIDENT_HEADER_SIZE or data[16:24] != b"trident\0":
+        return None
+    if struct.unpack_from("<I", data, 12)[0] != len(data):
+        return None
+    command = data[32:TRIDENT_HEADER_SIZE].split(b"\0")[0]
+    if not command or not all(32 <= c < 127 for c in command):
+        return None
+    return {"format": "trident-kernel", "label": "Trident kernel image",
+            "vendors": "Trident TV SoCs", "header_length": TRIDENT_HEADER_SIZE,
+            "board": data[4:8].decode("latin-1").strip("\0 ") or None,
+            "parts": [{"index": 0, "name": "kernel and ramdisk",
+                       "offset": TRIDENT_HEADER_SIZE,
+                       "length": len(data) - TRIDENT_HEADER_SIZE}],
+            "notes": [f"kernel command line: {command.decode('ascii')}"]}
+
+
+def parse_mipsimg(data):
+    """Trident's bundle of coprocessor firmware (`MIPSIMG!`), or None.
+
+    A table of 44-byte entries, each starting with a file name. What the other
+    fields mean is not known from the one sample, so the modules are named and
+    their boundaries are not claimed.
+    """
+    if data[:8] != b"MIPSIMG!":
+        return None
+    names, at = [], 20
+    while at + 44 <= len(data) and len(names) < 64:
+        raw = data[at:at + 32].split(b"\0")[0]
+        if not (3 <= len(raw) < 32 and all(33 <= c < 127 for c in raw)):
+            break
+        names.append(raw.decode("ascii"))
+        at += 44
+    if not names:
+        return None
+    return {"format": "mipsimg", "label": "Trident MIPSIMG bundle",
+            "vendors": "Trident TV SoCs", "header_length": at, "parts": [],
+            "notes": ["modules named in its table: " + ", ".join(names)]}
+
+
+PARSERS = (parse_android_boot, parse_trident_kernel, parse_mipsimg,
+           parse_trx, parse_chk, parse_shrs, parse_bneg, parse_frm)
 
 
 def detect(data, offset=0):

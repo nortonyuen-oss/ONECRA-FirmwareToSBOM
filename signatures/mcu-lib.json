@@ -318,6 +318,24 @@
       ]
     },
     {
+      "name": "libpng",
+      "supplier": "PNG Reference Library Authors",
+      "type": "library",
+      "purl": "pkg:generic/libpng",
+      "description": "libpng PNG reference library",
+      "patterns": [
+        {
+          "regex": "libpng version ([0-9]+\\.[0-9]+\\.[0-9]+(?:(?:alpha|beta|rc)[0-9]+)?)",
+          "weight": 0.95,
+          "vgroup": 1
+        },
+        {
+          "regex": "Application built with libpng-",
+          "weight": 0.7
+        }
+      ]
+    },
+    {
       "name": "squashfs-tools",
       "supplier": "Phillip Lougher",
       "type": "library",

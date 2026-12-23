@@ -78,7 +78,7 @@ chmod +x fw2sbom.py
 
 | 參數 | 說明 |
 |---|---|
-| `input` | 要分析的 firmware 映像檔:`.bin`、`.elf`、`.hex`、`.s19`/`.srec`、`.uf2`,或內含一份韌體的 `.zip`(見〈zip 壓縮檔〉) |
+| `input` | 要分析的 firmware 映像檔:`.bin`、`.elf`、`.hex`、`.s19`/`.srec`、`.uf2`,或內含一份韌體或一個更新包的 `.zip`(見〈zip 壓縮檔〉) |
 | `--member NAME` | 輸入是 zip 而且裡面有多於一份候選映像時,指定要分析的那一個(zip 內的路徑) |
 | `--build-map FILE` | 這次 build 的連結器 map(GNU ld `-Map` 或 Keil BL51 `.m51`;可重複)。見〈連結器 map〉 |
 | `-o, --output FILE` | SBOM 輸出路徑(預設 `<input>.cdx.json`) |
@@ -268,7 +268,7 @@ router 映像可以得到三百多個帶精確版本的元件。
 
 | | 狀態 |
 |---|---|
-| 容器 | U-Boot legacy uImage、FIT;UBI;TRX / CHK / SHRS / BNEG / FRM;MBR / GPT 分區表;任意位置的壓縮區段(內容若是映像會再走訪一層) |
+| 容器 | U-Boot legacy uImage、FIT;UBI;Android sparse image;Android boot、Trident、TRX / CHK / SHRS / BNEG / FRM;MBR / GPT 分區表;任意位置的壓縮區段(內容若是映像會再走訪一層) |
 | 解壓 | gzip、xz、lzma、bzip2(全部 stdlib) |
 | 未支援解壓 | lzo、lz4、zstd —— **會明確報告「未展開」並指名演算法**,不會靜默跳過 |
 | 檔案系統 | SquashFS 4.0(gzip / xz / lzma 壓縮)、SquashFS 3.x(兩種位元組序)、CramFS、JFFS2、UBI / UBIFS、initramfs(cpio newc)、ext2/3/4、YAFFS2 / YAFFS1 |
@@ -461,7 +461,53 @@ map 是對**某一次** build 的陳述。隔壁版本的 map 會斷言這份映
   `fw2sbom:delivered_in_archive` 記錄它來自哪個壓縮檔、其餘幾個檔案未分析。
 
 只開 zip。tar 沒有壓縮,原本的走訪就看得穿;7z 在標準函式庫沒有 reader,會明講
-請先解壓。**zip 裡的 zip / 7z 不會再打開**(通常是原始碼包)。
+請先解壓。zip 裡的壓縮檔除了下面的「更新包」以外不會打開(通常是原始碼包),但會以
+`fw2sbom:archives_not_opened` 列名 —— 沒看過與沒有東西是兩回事。
+
+### 更新包:一個 zip,很多份映像
+
+電視、看板、閘道器的更新包裡,韌體不是其中一份,而是**全部**:每個分割區一份映像,加上
+一支把它們寫進去的安裝腳本。證據就是那支腳本 —— 同一個 zip 裡的 shell script 點名了兩份
+以上的映像,就把**它點名的那些**全部分析,合成一份 SBOM。原始碼樹沒有這種腳本,所以仍然
+會請使用者選擇。更新包本身常常又包在另一個 zip 裡,這種情況會打開一層。
+
+- 每個元件以 `fw2sbom:found_in_images` 註明在哪一份映像找到;每份映像的大小與 SHA-256
+  記在 `fw2sbom:package_image`。
+- 內容相同的映像(recovery 的 A / B 兩份)只讀一次,並註明與哪一份相同。
+- 更新包旁邊另外放著的韌體不會混進來,但會列名;若與包內某一份相同也會說明。
+- 熵值與指令集不對 zip 本身量測(那只是在描述 deflate),而是逐份映像判定。
+
+## Android sparse image 與電視 SoC
+
+很多不跑 Android 的裝置也用 Android 的 bootloader,於是分割區以 **sparse image**
+(`3a ff 26 ed`)交付:只存有內容的區塊,空洞省略。直接掃,裡面的檔案系統位移全部不對,
+結果是「沒有元件」。`sparse.py` 把它呈現成原本的分割區而**不展開** —— 512 MB 的分割區
+只佔檔案本身的 14 MB,ext4 reader 直接在上面讀。內容不是可讀的檔案系統、又大到不能展開
+的,記為 opaque 並說明原因。
+
+`ANDROID!` boot image、Trident 的 kernel 檔頭(含 kernel command line)與 `MIPSIMG!`
+協同處理器韌體包(列出表內的模組名稱)也認得。
+
+## 16-bit x86
+
+較舊的顯示控制器以 80186 為核心。函式開頭 `push bp; mov bp, sp` 與 32-bit x86 相同,
+分得開的是 **far return**:兩者都要有相當數量才識別為 `x86 (16-bit, real mode)`,
+隨機資料與 32-bit 程式碼都不會撞中。這類韌體通常沒有任何開源元件的字串,
+結果是一份只有 metadata 的 SBOM —— 而且明講是明文、讀得到。
+
+## 同一個元件,兩個版本
+
+一台裝置可以同時帶著同一個函式庫的兩個版本:共用的 `libz.so.1.2.8`,以及某支程式靜態
+連結進去、沒有人重建過的 1.1.4。以前每個名稱只留一個版本,另一個 —— 往往是有漏洞的
+那個 —— 就不見了。現在**每個明確讀到的版本各自是一個元件**。沒有寫明版本的出現位置不會
+被算成某個版本,而是記在 `fw2sbom:also_found_without_a_clear_version`;只在文字檔(說明、
+設定)裡提到的版本不另立元件。
+
+第二個檔案系統(A/B 系統的另一半、recovery、應用程式分割區)的套件資料庫與發行版檔案
+也會讀取。
+
+簽章掃描有上限(單檔 32 MiB、每個檔案系統 512 MiB),避免惡意映像拖垮分析;因此沒有掃描
+的檔案會以 `fw2sbom:files_not_scanned` 列出數量、大小與檔名。
 
 ## ESP32 / Espressif 韌體
 
@@ -1001,7 +1047,7 @@ drop zone 下面有一個「廠商 SBOM(選用)」區域,可以拖或選 Cyclone
 
 同一個區域也接受**連結器 map**(`.map` / `.m51`)。頁面會顯示每份 map 的核對結果:
 同一個 build 則列出它指認的元件與尚未歸屬的 object 數;不是同一個 build 則明講
-完全未採用。把 zip 拖進 drop zone 時,頁面會註明實際分析的是 zip 裡的哪一個檔案。
+完全未採用。把 zip 拖進 drop zone 時,頁面會註明實際分析的是 zip 裡的哪一個檔案(或更新包裡的幾份映像),以及哪些沒有分析。
 
 預設的 8765 若已被其他程式佔用(包括另一個已經開著的 fw2sbom),服務會**自動改用
 下一個空閒的 port**(8766、8767…,都滿了就由系統指派),在視窗裡印出實際使用的
@@ -1207,11 +1253,12 @@ fw2sbom/
 ├── ext.py                  # 唯讀 ext2/3/4 reader(block map、extent、inline data)
 ├── yaffs.py                # YAFFS2 / YAFFS1 reader(幾何逐一嘗試判斷)
 ├── microcode.py            # Intel CPU microcode 檔頭(CPUID、revision、checksum)
-├── vendor_container.py     # TRX / CHK / SHRS / BNEG / FRM 廠商外層檔頭
+├── vendor_container.py     # TRX / CHK / SHRS / BNEG / FRM、Android boot、Trident 檔頭
+├── sparse.py               # Android sparse image(不展開的分割區視圖)
 ├── image_input.py          # ELF / Intel HEX / S-record / UF2 讀入成平坦映像
 ├── vendor_sbom.py          # 讀入廠商 SBOM 並與分析結果對帳
 ├── build_map.py            # 連結器 map(GNU ld / Keil BL51):build 核對、元件辨認
-├── archive_input.py        # 從交付的 zip 裡挑出韌體
+├── archive_input.py        # 從交付的 zip 裡挑出韌體,或認出整個更新包
 ├── service.py              # 拖拉式本機網頁服務(localhost drag-and-drop UI)
 ├── onecra_logo.png         # 頁首品牌 logo(service.py 內嵌用)
 ├── onecra_icon.png         # 瀏覽器分頁 favicon(service.py 內嵌用)
@@ -1225,6 +1272,8 @@ fw2sbom/
 │   ├── make_fixtures.py          # 合成測試韌體產生器(固定 seed,可重現)
 │   ├── test_fw2sbom.py           # regression 測試(stdlib unittest)
 │   ├── test_build_inputs.py      # 連結器 map、zip 輸入、MIPS BE、舊版 SquashFS
+│   ├── test_display_firmware.py  # SquashFS 3.x、多個壓縮流、Keil C51
+│   ├── test_update_packages.py   # 更新包、sparse image、16-bit x86、多版本
 │   └── fetch_schema.py           # 抓官方 CycloneDX schema 供驗證用
 ├── scripts/
 │   ├── build-portable.ps1        # 打包免簽章 portable 版(驗 hash + smoke test)

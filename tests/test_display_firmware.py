@@ -20,6 +20,7 @@ import struct
 import sys
 import unittest
 import zlib
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -213,6 +214,17 @@ class SquashFS3Test(unittest.TestCase):
     def read(self, blob, offset=0):
         fs = squashfs.SquashFS3(blob, offset)
         return fs, {p: fs.read_file(n) for p, n in fs.files().items()}
+
+    def test_a_file_too_big_to_read_is_still_listed(self):
+        tree = {"voice.dat": b"\1" * (BLOCK * 40), "note": b"hello"}
+        blob = SquashFS3Writer(">").image(tree)
+        with mock.patch.object(squashfs, "MAX_FILE_BYTES", BLOCK * 4):
+            image = squashfs.SquashFS3(blob, 0)
+            files = image.files()
+            self.assertEqual(files["/voice.dat"]["size"], BLOCK * 40)
+            self.assertEqual(image.warnings, [])
+            with self.assertRaises(squashfs.SquashFSError):
+                image.read_file(files["/voice.dat"])
 
     def test_every_file_reads_back_in_both_byte_orders(self):
         for order, name in ((">", "big-endian"), ("<", "little-endian")):

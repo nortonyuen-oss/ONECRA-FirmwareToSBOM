@@ -34,19 +34,24 @@ algorithm named rather than skipped in silence. "We could not open this" and
 
 import bz2
 import collections
+import hashlib
 import lzma
 import re
 import struct
+import zipfile
 import zlib
 
+import archive_input
 import elf
 import esp32
 import ext
 import fit
+import image_input
 import cpio
 import cramfs
 import jffs2
 import microcode
+import sparse
 import squashfs
 import ubi
 import ubifs
@@ -583,6 +588,108 @@ def _fit_segments(data, image, say, warnings, claim):
     return segments
 
 
+def _sparse_segments(data, say, warnings, verbose, log, depth):
+    """Segments for an Android sparse image: the partition it describes.
+
+    A filesystem is read through the sparse view, so a 512 MB partition costs
+    the 14 MB it was delivered in. Anything else is written out and walked,
+    when it is small enough to be.
+    """
+    view = sparse.SparseImage(data)
+    described = (f"Android sparse image, {len(view)} bytes expanded, "
+                 f"{view.stored} stored")
+    say(f"container: {described}")
+    try:
+        image = ext.Ext(view, 0)
+    except ext.ExtError:
+        image = None
+    if image is not None:
+        say(f"container: {image.version} in the sparse image"
+            + (f", volume {image.volume_name!r}" if image.volume_name else ""))
+        for note in image.warnings:
+            say(f"container:   {note}")
+        return [_segment(
+            "filesystem", 0, view.end,
+            image.version + (f" '{image.volume_name}'" if image.volume_name else "")
+            + " (in an Android sparse image)", content=None, filesystem=image)]
+    if len(view) <= MAX_EXPANDED:
+        expanded = view[:]
+        nested = _nested_segments(expanded, 0, "Android sparse image", verbose,
+                                  log, warnings, False, depth) if depth < 2 else None
+        return nested or [_segment("compressed", 0, view.end, "Android sparse image",
+                                   content=expanded)]
+    reason = f"{described}: no filesystem this tool reads, and too large to write out"
+    warnings.append(reason)
+    segment = _segment("unread-filesystem", 0, view.end,
+                       "Android sparse image, not read", content=None,
+                       unread_reason=reason)
+    segment["warnings"].append(reason)
+    return [segment]
+
+
+def walk_package(data, images, verbose=False, log=None):
+    """Segments for an update package: every image in it, each walked as if it
+    had been delivered alone, and labelled with where it was.
+
+    Returns (segments, warnings) like walk(). Identical images - the A and B
+    copies of a recovery partition - are read once and the copy says so.
+    """
+    say = log or (lambda *_a, **_k: None)
+    segments, warnings, seen = [], [], {}
+    archive = archive_input.open_zip(data)
+    if archive is None:
+        return segments, ["the update package could not be opened"]
+    with archive:
+        for name in images:
+            info = archive.getinfo(name)
+            short = name.rsplit("/", 1)[-1]
+            try:
+                blob = archive.read(info)
+            except (OSError, RuntimeError, EOFError, ValueError,
+                    NotImplementedError, zipfile.BadZipFile, zlib.error) as e:
+                reason = f"{name} could not be extracted: {e}"
+                warnings.append(reason)
+                segments.append(_segment(
+                    "unread-filesystem", info.header_offset, info.compress_size,
+                    f"{short}: not extracted", content=None, unread_reason=reason))
+                continue
+            digest = hashlib.sha256(blob).hexdigest()
+            record = {"name": name, "size": len(blob), "sha256": digest,
+                      "same_as": seen.get(digest)}
+            say(f"container: {name}, {len(blob)} bytes"
+                + (f", identical to {record['same_as']}" if record["same_as"] else ""))
+            if record["same_as"]:
+                segments.append(_segment(
+                    "package-copy", info.header_offset, info.compress_size,
+                    f"{short}: identical to {record['same_as'].rsplit('/', 1)[-1]}",
+                    content=b"", expanded=False, package_image=record, blank=True))
+                continue
+            seen[digest] = name
+            try:                    # a coprocessor's image may arrive as .hex
+                blob = image_input.detect_and_load(blob)["data"]
+            except image_input.InputFormatError as e:
+                warnings.append(f"{short}: {e}")
+            inner, notes = walk(blob, verbose, log)
+            warnings.extend(f"{short}: {note}" for note in notes)
+            if not inner:
+                inner = [_segment("unclaimed", 0, len(blob), "contents",
+                                  content=blob, expanded=False)]
+            for index, segment in enumerate(inner):
+                if segment["content"] is None and segment["kind"] not in (
+                        "filesystem", "unread-filesystem"):
+                    segment["content"] = blob[segment["offset"]:
+                                              segment["offset"] + segment["length"]]
+                    segment["expanded"] = False
+                segment["package_offset"] = segment["offset"]
+                segment["label"] = f"{short}: {segment['label']}"
+                segment["offset"] = info.header_offset
+                segment["package_member"] = name
+                if index == 0:
+                    segment["package_image"] = record
+            segments.extend(inner)
+    return segments, warnings
+
+
 STRUCTURAL_KINDS = ("filesystem", "unread-filesystem", "boot-header",
                     "vendor-header", "kernel", "fit-image", "device-tree",
                     "image-metadata", "firmware-volume", "partition-table")
@@ -734,6 +841,14 @@ def walk(data, verbose=False, log=None, _inside_ubi=False, _depth=0):
         segments = _espressif_segments(data, espressif, say)
         segments.sort(key=lambda seg: seg["offset"])
         return segments, warnings
+
+    # --- 0.4 An Android sparse image: a partition with its holes left out ---
+    if data[:4] == sparse.MAGIC:
+        try:
+            return _sparse_segments(data, say, warnings, verbose, log,
+                                    _depth), warnings
+        except sparse.SparseError as e:
+            warnings.append(f"Android sparse image: {e}")
 
     # --- 0.5 A vendor's own wrapper round the front -------------------------
     # Only the header is claimed. Everything behind it is firmware this walk
@@ -1479,8 +1594,8 @@ PACKAGE_METADATA_DIRS = ("/usr/lib/opkg/", "/var/lib/opkg/", "/var/lib/dpkg/",
 
 # Scanning caps. A rootfs has a few thousand files; these stop a crafted image
 # turning a scan into unbounded work.
-MAX_SCAN_FILES = 6000
-MAX_SCAN_BYTES = 192 * 1024 * 1024
+MAX_SCAN_FILES = 20000
+MAX_SCAN_BYTES = 512 * 1024 * 1024
 MAX_SCAN_FILE_BYTES = 32 * 1024 * 1024
 
 
@@ -1505,19 +1620,26 @@ def unclaimed_files(rootfs, log=None, progress=None):
     report = progress or (lambda *_a, **_k: None)
     listing = sorted(files.items())
     scanned = count = skipped = 0
+    # Files left out by a cap. The caps bound the work a hostile image can
+    # cause; what they cost an honest one has to be in the SBOM.
+    passed_over = rootfs.setdefault("not_scanned", {})
+    stopped = False
     for position, (path, node) in enumerate(listing, 1):
         report(position / len(listing),
                {"kind": "files", "index": position, "count": len(listing)})
-        if count >= MAX_SCAN_FILES or scanned >= MAX_SCAN_BYTES:
-            say(f"rootfs: stopped scanning after {count} files")
-            return
         if path in owners:
             continue
         if any(path.startswith(d) for d in PACKAGE_METADATA_DIRS):
             continue
         size = node.get("size", 0)
-        if size < 16 or size > MAX_SCAN_FILE_BYTES:
+        if size < 16:
             skipped += 1
+            continue
+        if not stopped and (count >= MAX_SCAN_FILES or scanned >= MAX_SCAN_BYTES):
+            stopped = True
+            say(f"rootfs: stopped scanning after {count} files")
+        if stopped or size > MAX_SCAN_FILE_BYTES:
+            passed_over[path] = size
             continue
         try:
             blob = image.read_file(node)

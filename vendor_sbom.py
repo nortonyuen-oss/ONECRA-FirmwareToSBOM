@@ -264,7 +264,7 @@ def compare(found, vendor_components):
     ours = {}
     for item in found:
         for key in _keys(item.get("name"), item.get("purl")):
-            ours.setdefault(key, item)
+            ours.setdefault(key, []).append(item)
 
     agreements, conflicts, vendor_only = [], [], []
     matched = []
@@ -272,8 +272,12 @@ def compare(found, vendor_components):
     for entry in vendor_components:
         mine = None
         for key in _keys(entry.get("name"), entry.get("purl")):
-            mine = ours.get(key)
-            if mine is not None:
+            if key in ours:
+                # An image can hold two releases of a library. The vendor
+                # naming either one is agreement, not a contradiction.
+                mine = next((m for m in ours[key]
+                             if m.get("version") == entry.get("version")),
+                            ours[key][0])
                 break
         if mine is None:
             vendor_only.append(entry)

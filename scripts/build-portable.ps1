@@ -88,6 +88,7 @@ $PayloadFromRoot = @(
     'ext.py',
     'yaffs.py',
     'microcode.py',
+    'sparse.py',
     'onecra_logo.png',
     'onecra_icon.png'
 )

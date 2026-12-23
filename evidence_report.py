@@ -340,8 +340,10 @@ def _summary_rows(ctx):
         ["SHA-512", hashes["SHA-512"]],
         ["Instruction set", arch or "Not identified"],
         ["Payload verdict", opacity["verdict"]],
-        ["Entropy (bits/byte)", opacity["entropy"]],
-        ["Longest identical-byte run", opacity["longest_run"]],
+        ["Entropy (bits/byte)", "not measured as a whole"
+         if opacity.get("unmeasured") else opacity["entropy"]],
+        ["Longest identical-byte run", "not measured as a whole"
+         if opacity.get("unmeasured") else opacity["longest_run"]],
     ]
     if container:
         rows += [

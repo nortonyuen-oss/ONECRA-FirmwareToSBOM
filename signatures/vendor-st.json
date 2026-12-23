@@ -14,7 +14,7 @@
           "weight": 0.8
         },
         {
-          "regex": "HAL_(?:Init|GPIO|UART|RCC)_?[A-Za-z]*",
+          "regex": "HAL_(?:GPIO|UART|RCC)_[A-Z][A-Za-z]*",
           "weight": 0.5
         },
         {
