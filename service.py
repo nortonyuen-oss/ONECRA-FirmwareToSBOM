@@ -557,12 +557,21 @@ function renderVendorList() {
 }
 
 function addVendorFiles(files) {
+  const misplaced = [];
   for (const file of files) {
+    // Firmware dropped here would be reported as an unreadable SBOM at best,
+    // and in a batch not mentioned at all.
+    if (!/\\.(json|map|m51)$/i.test(file.name)) { misplaced.push(file.name); continue; }
     if (!vendorFiles.some(function (f) { return f.name === file.name && f.size === file.size; })) {
       vendorFiles.push(file);
     }
   }
   renderVendorList();
+  if (misplaced.length) {
+    setStatus('這一格只收 .json、.map、.m51，沒有加入：' + misplaced.join('、') +
+      '。韌體請拖到上面的大框。', true);
+    if (misplaced.length === files.length) return;
+  }
   if (lastFirmware) { handleFile(lastFirmware); }
 }
 
@@ -680,6 +689,10 @@ function stopProgress(outcome, message) {
   }
 }
 
+// Closing the black window stops the service but leaves this page open.
+const SERVICE_GONE = 'fw2sbom 已經停止（黑色視窗可能已關閉）。' +
+  '請重新執行 Start-fw2sbom.bat，再使用新開啟的網頁。';
+
 // XMLHttpRequest rather than fetch, because only XHR reports how much of an
 // upload has been sent - and a 64 MB camera dump is not instant even locally.
 function upload(url, form, onProgress) {
@@ -696,14 +709,16 @@ function upload(url, form, onProgress) {
       if (xhr.status >= 200 && xhr.status < 300) resolve(body);
       else reject(new Error(body.error || ('HTTP ' + xhr.status)));
     };
-    xhr.onerror = function () { reject(new Error('連線失敗')); };
+    xhr.onerror = function () { reject(new Error(SERVICE_GONE)); };
     xhr.send(form);
   });
 }
 
 async function watch(job, run, onFraction) {
   while (run === currentRun) {
-    const res = await fetch(job.progress_url, { cache: 'no-store' });
+    let res;
+    try { res = await fetch(job.progress_url, { cache: 'no-store' }); }
+    catch (e) { throw new Error(SERVICE_GONE); }
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || ('HTTP ' + res.status));
     if (run !== currentRun) return null;
