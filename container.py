@@ -114,6 +114,62 @@ def _expand(algorithm, blob, limit=MAX_EXPANDED):
     raise ValueError(f"no standard-library decompressor for {algorithm}")
 
 
+def _expand_region(algorithm, blob, limit=MAX_EXPANDED):
+    """Decompress a region of unknown length: (content, bytes consumed, name).
+
+    A compressed stream says where it ends, and what follows it is somebody
+    else's. Taking the region to run to the end of the image hid everything
+    behind the first stream - on a real display controller, a second gzip
+    member holding the boot logo. A stream that does not end inside the image
+    is taken to fill it, as before. The name is the one gzip records.
+    """
+    if algorithm not in ("gzip", "xz", "lzma", "bzip2"):
+        raise ValueError(f"no standard-library decompressor for {algorithm}")
+    decompressor = {
+        "gzip": lambda: zlib.decompressobj(16 + zlib.MAX_WBITS),
+        "xz": lambda: lzma.LZMADecompressor(lzma.FORMAT_XZ),
+        "lzma": lambda: lzma.LZMADecompressor(lzma.FORMAT_ALONE),
+        "bzip2": bz2.BZ2Decompressor}[algorithm]()
+    try:
+        content = decompressor.decompress(blob, limit)
+    except Exception as e:                      # malformed region, not a crash
+        raise ValueError(f"{algorithm} region did not decompress: {e}")
+    consumed = (len(blob) - len(decompressor.unused_data) if decompressor.eof
+                else len(blob))
+    return content, consumed, _gzip_name(blob) if algorithm == "gzip" else None
+
+
+def _leading_stream(data):
+    """Length of the compressed stream the image *is*, or 0.
+
+    A disk image shipped gzipped is compressed bytes from its first one, and
+    nothing inside those bytes is a filesystem - even when a superblock that
+    would not compress sits in them verbatim, which is exactly what the
+    published OpenWrt x86 SquashFS image contains. Its contents are read once
+    it has been expanded.
+    """
+    for magic, algorithm in SCAN_MAGICS:
+        if data.startswith(magic):
+            try:
+                content, consumed, _name = _expand_region(algorithm, data)
+            except ValueError:
+                continue
+            return consumed if len(content) >= 1024 else 0
+    return 0
+
+
+def _gzip_name(blob):
+    """The original file name in a gzip header, if it recorded a sane one."""
+    if len(blob) < 11 or not blob[3] & 0x08:
+        return None
+    at = 10
+    if blob[3] & 0x04:                                   # an extra field first
+        at += 2 + int.from_bytes(blob[at:at + 2], "little")
+    raw = blob[at:at + 256].split(b"\0")[0]
+    name = raw.decode("latin-1")
+    return name if name and name.isprintable() else None
+
+
 def parse_uimage(data, offset=0):
     """Parse a U-Boot legacy uImage header, or return None.
 
@@ -734,6 +790,12 @@ def walk(data, verbose=False, log=None, _inside_ubi=False, _depth=0):
             partition_table=table))
         claim(0, table["length"])
 
+    # Nothing below may look for a filesystem inside a compressed stream; the
+    # stream itself is expanded in step 3, which gets the span back.
+    wrapper = _leading_stream(data)
+    if wrapper:
+        claim(0, wrapper)
+
     # --- 0.7 FIT images: a boot container that documents itself ------------
     for offset in fit.find_offsets(data):
         if any(s <= offset < e for s, e in covered):
@@ -822,8 +884,8 @@ def walk(data, verbose=False, log=None, _inside_ubi=False, _depth=0):
         if len(segments) >= MAX_SEGMENTS:
             break
 
-    # SquashFS 1.x-3.x: recognised and measured, not read. Older devices and
-    # bare-metal firmware that keeps its assets in one still ship these.
+    # SquashFS before 4.0: 3.x is read; 1.x and 2.x, and a 3.x image packed
+    # with something other than zlib, are recognised and measured.
     for offset in squashfs.find_legacy_offsets(data):
         if any(s <= offset < e for s, e in covered):
             continue
@@ -832,8 +894,24 @@ def walk(data, verbose=False, log=None, _inside_ubi=False, _depth=0):
             continue
         version = f"{legacy['version_major']}.{legacy['version_minor']}"
         end = offset + legacy["bytes_used"]
-        reason = (f"SquashFS {version} ({legacy['byte_order']}) is not "
-                  "supported; only 4.0 is read. The superblock declares "
+        try:
+            image = squashfs.SquashFS3(data, offset)
+        except squashfs.SquashFSError as e:
+            failure = str(e)
+        else:
+            say(f"container: SquashFS {version} at 0x{offset:x}, "
+                f"{image.byte_order}, {image.inode_count} inodes, "
+                f"{image.bytes_used} bytes")
+            segments.append(_segment(
+                "filesystem", offset, end - offset,
+                f"SquashFS {version} ({image.compressor}, {image.byte_order})",
+                content=None, filesystem=image))
+            claim(offset, end)
+            if len(segments) >= MAX_SEGMENTS:
+                break
+            continue
+        reason = (f"SquashFS {version} ({legacy['byte_order']}) could not be "
+                  f"read: {failure}. The superblock declares "
                   f"{legacy['inode_count']} inodes in {legacy['bytes_used']} "
                   "bytes, none of which were listed")
         say(f"container: SquashFS {version} at 0x{offset:x}, "
@@ -950,19 +1028,23 @@ def walk(data, verbose=False, log=None, _inside_ubi=False, _depth=0):
             break
 
     # --- 3. Compressed regions that are not part of anything above ----------
+    if wrapper:
+        covered.remove((0, wrapper))
     for magic, algorithm in SCAN_MAGICS:
         at = data.find(magic)
         while at != -1 and len(segments) < MAX_SEGMENTS:
             if not any(s <= at < e for s, e in covered):
                 try:
-                    expanded = _expand(algorithm, data[at:])
+                    expanded, consumed, stored_name = _expand_region(
+                        algorithm, data[at:])
                 except ValueError:
                     expanded = None
                 # A stray magic inside compressed data expands to nothing
                 # useful; require a result big enough to be a real region.
                 if expanded and len(expanded) >= 1024:
                     say(f"container: {algorithm} region at 0x{at:x} expanded to "
-                        f"{len(expanded)} bytes")
+                        f"{len(expanded)} bytes"
+                        + (f", stored as {stored_name!r}" if stored_name else ""))
                     archive = None
                     if cpio.looks_like_cpio(expanded):
                         try:
@@ -978,7 +1060,7 @@ def walk(data, verbose=False, log=None, _inside_ubi=False, _depth=0):
                         say(f"container:   an initramfs, {len(archive.entries)} "
                             "entries")
                         segments.append(_cpio_segment(
-                            archive, at, len(data) - at,
+                            archive, at, consumed,
                             f"initramfs (cpio, {algorithm})",
                             algorithm=algorithm))
                     elif nested:
@@ -987,11 +1069,13 @@ def walk(data, verbose=False, log=None, _inside_ubi=False, _depth=0):
                         segments.extend(nested)
                     else:
                         segments.append(_segment(
-                            "compressed", at, len(data) - at,
-                            f"{algorithm} region", content=expanded,
-                            algorithm=algorithm))
-                    claim(at, len(data))
-                    break
+                            "compressed", at, consumed,
+                            f"{algorithm} region"
+                            + (f" '{stored_name}'" if stored_name else ""),
+                            content=expanded, algorithm=algorithm))
+                    claim(at, at + consumed)
+                    at = data.find(magic, at + consumed)
+                    continue
             at = data.find(magic, at + 1)
 
     # --- 3.5 An initramfs built into an expanded kernel ---------------------

@@ -271,7 +271,7 @@ router 映像可以得到三百多個帶精確版本的元件。
 | 容器 | U-Boot legacy uImage、FIT;UBI;TRX / CHK / SHRS / BNEG / FRM;MBR / GPT 分區表;任意位置的壓縮區段(內容若是映像會再走訪一層) |
 | 解壓 | gzip、xz、lzma、bzip2(全部 stdlib) |
 | 未支援解壓 | lzo、lz4、zstd —— **會明確報告「未展開」並指名演算法**,不會靜默跳過 |
-| 檔案系統 | SquashFS 4.0(gzip / xz / lzma 壓縮)、CramFS、JFFS2、UBI / UBIFS、initramfs(cpio newc)、ext2/3/4、YAFFS2 / YAFFS1 |
+| 檔案系統 | SquashFS 4.0(gzip / xz / lzma 壓縮)、SquashFS 3.x(兩種位元組序)、CramFS、JFFS2、UBI / UBIFS、initramfs(cpio newc)、ext2/3/4、YAFFS2 / YAFFS1 |
 | 未支援檔案系統 | ROMFS、FAT、NTFS、F2FS |
 | 套件資料庫 | opkg、dpkg、apk |
 
@@ -376,13 +376,31 @@ SquashFS 裡。三件事各自處理:
 - **MIPS 的識別不會把整份映像定為 plaintext。** 向量表可以替一整份平坦映像作保,
   一段明文 loader 不行 —— 它後面載入的東西可以是壓縮或加密的,所以熵值判定照常
   進行。
-- **SquashFS 1.x–3.x**(big-endian 的 magic 是 `sqsh`)與 4.0 的格式由 superblock
-  起就不同,本工具**不讀取**。但 superblock 足以說明這一段是什麼、有多長、宣告了
-  幾個 inode,所以它會被記錄成「SquashFS 3.0 (big-endian),檔案未列出」的 opaque
-  元件並附上原因,而不是「未識別區段、熵值像密文」。讀不到與認不出是兩件事。
+- **SquashFS 3.x**(big-endian 的 magic 是 `sqsh`)讀得出來,兩種位元組序都支援。它與
+  4.0 不只是位元組序不同:inode 與目錄項是 C 編譯器排出來的 **bitfield**,big-endian
+  由最高位排起、little-endian 由最低位排起。以一份真實顯示控制器的映像驗證:217 個
+  檔案、21.9 MB,與建置時的原始檔案**逐位元組比對零差異**。
+- **SquashFS 1.x / 2.x,以及用 LZMA 打包的 3.x** 不讀取(3.x 的 superblock 沒有壓縮
+  方式欄位,廠商的 LZMA 變體只能從「不是 zlib」看出來)。superblock 仍足以說明這一段
+  是什麼、有多長、宣告了幾個 inode,所以會記為 opaque 元件並附上原因,而不是「未識別
+  區段、熵值像密文」。讀不到與認不出是兩件事。
+- **一份映像可以有好幾個壓縮流。** 壓縮流自己會說在哪裡結束,之後的位元組屬於下一段。
+  以前把第一個流當成佔到檔尾,跟在後面的(例如開機 logo)就沒有任何提示地消失。gzip
+  檔頭若記了原始檔名(`av_core.img`),會寫進區段標籤。
 
 主程式解壓後照常比對簽章;為這類映像新增了 `libjpeg`(IJG 的 `JVERSION` 字串,
 例如 `6b  27-Mar-1998`)與 `squashfs-tools`(內建的 unsquashfs 讀取程式)兩個簽章。
+
+**非 Linux 韌體裡的 Linux USB stack**(`linux-usb-host`):這類韌體常把 kernel 的 EHCI /
+OHCI / mass storage 驅動整套搬進自己的 RTOS,kernel 的 CVE 因此適用於一個不跑 Linux 的
+裝置。映像裡有驅動名稱與 kernel 開發者的郵件地址,但沒有 kernel 版本,所以版本留空並
+說明原因。映像本身就是 Linux 時不會另外列出 —— 簽章的 `part_of` 欄位宣告它屬於
+`linux-kernel`,有整體就不重複列部分。
+
+**Keil C51 runtime**(8051):8051 映像不會印出工具鏈版本字串,但 reset vector 跳到的
+地方就是 Keil 隨附的 `STARTUP.A51`,那是固定的一串指令(清 IDATA、清 XDATA、設定
+SP)。只在 reset vector 的目標位址比對,同樣的位元組出現在別處不算證據。版本要從
+`.m51` 取得。
 
 ## 連結器 map (`--build-map`)
 
@@ -793,7 +811,7 @@ microcode 版本來寫的(「CPUID 806EC,於 microcode 0xF4 修正」)。只列�
 - 用 Intel 公開 repository 的真實更新驗證(release `microcode-20260812`,含
   extended signature table)。
 
-**AMD** 的格式不同:一個容器(magic `DMA `)裝著一張 equivalence table(CPUID 對應
+**AMD** 的格式不同:一個容器(magic `DMA\0`)裝著一張 equivalence table(CPUID 對應
 processor revision)和一批 patch。AMD 的公告同樣以 **patch level 加 CPUID** 來寫
 (「於 0x0A0011D1 修正」),而這兩項正好一個在 patch 裡、一個在 table 裡,所以兩者
 都要讀才湊得齊。元件名為 `amd-microcode-19-01-01`(family-model-stepping),版本是
@@ -1135,8 +1153,8 @@ schema 沒抓下來或沒裝 `jsonschema` 時,該項測試會 skip 而不是假�
 - 容器走訪認得 U-Boot legacy uImage、FIT、UBI 與 TRX / CHK / SHRS / BNEG / FRM;
   TP-Link / HiSilicon 等其餘廠商自訂檔頭尚未支援
 - FIT 的簽章只記錄存在,不驗證;OpenWrt metadata 的 CRC 不驗證
-- 檔案系統支援 SquashFS 4.0、CramFS、JFFS2、UBI / UBIFS、initramfs、ext2/3/4、YAFFS;
-  ROMFS、FAT、F2FS 尚未支援
+- 檔案系統支援 SquashFS 4.0 / 3.x、CramFS、JFFS2、UBI / UBIFS、initramfs、ext2/3/4、
+  YAFFS;SquashFS 1.x / 2.x、ROMFS、FAT、F2FS 尚未支援
 - UBIFS 與 ext3/4 都不重播 journal:從運行中裝置讀出的 dump,最後一次 commit 之後的
   變更看不到
 - ext4 的 fscrypt 加密檔案讀不到,會逐個記為 opaque 元件
@@ -1175,7 +1193,7 @@ fw2sbom/
 ├── evidence_report.py      # Excel 證據報告產生器(stdlib-only xlsx writer)
 ├── spdx_report.py          # SPDX 2.3 JSON 輸出(由 CycloneDX 文件轉換)
 ├── container.py            # 容器走訪、解壓、套件資料庫解析
-├── squashfs.py             # 唯讀 SquashFS 4.0 reader(stdlib only)
+├── squashfs.py             # 唯讀 SquashFS 4.0 / 3.x reader(stdlib only)
 ├── elf.py                  # 精簡 ELF reader(DT_NEEDED / SONAME / .comment)
 ├── esp32.py                # Espressif image、app descriptor、partition table
 ├── uefi.py                 # UEFI flash descriptor、firmware volume、模組清單

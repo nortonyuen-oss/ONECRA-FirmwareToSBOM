@@ -3,6 +3,33 @@
   "description": "Userland and kernel components of Linux-based firmware (routers, gateways, NVRs, set-top boxes).",
   "signatures": [
     {
+      "name": "linux-usb-host",
+      "supplier": "Linux",
+      "type": "device-driver",
+      "purl": "pkg:generic/linux",
+      "description": "USB host stack (EHCI / OHCI / mass storage) taken from the Linux kernel and built into firmware that is not Linux",
+      "part_of": "linux-kernel",
+      "version_note": "The drivers were lifted out of a kernel tree and keep their driver names, not the kernel release they came from. Ask the vendor which kernel they were taken from.",
+      "patterns": [
+        {
+          "regex": "<linux-usb-devel@lists\\.sourceforge\\.net>|<usb-storage@lists\\.one-eyed-alien\\.net>",
+          "weight": 0.8
+        },
+        {
+          "regex": "^ehci_hcd$",
+          "weight": 0.5
+        },
+        {
+          "regex": "^ohci_hcd$",
+          "weight": 0.5
+        },
+        {
+          "regex": "^usb-storage$",
+          "weight": 0.4
+        }
+      ]
+    },
+    {
       "name": "busybox",
       "supplier": "BusyBox",
       "type": "application",

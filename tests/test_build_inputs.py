@@ -191,7 +191,7 @@ class LegacySquashFSTest(unittest.TestCase):
         self.assertEqual(len(unread), 1)
         self.assertEqual((unread[0]["offset"], unread[0]["length"]), (2048, 4096))
         self.assertIn("SquashFS 3.0 (big-endian)", unread[0]["label"])
-        self.assertTrue(any("only 4.0 is read" in w for w in warnings))
+        self.assertTrue(any("could not be read" in w for w in warnings))
 
     def test_it_is_an_opaque_component_that_says_why(self):
         """Not 'unidentified, probably encrypted': a known format we do not

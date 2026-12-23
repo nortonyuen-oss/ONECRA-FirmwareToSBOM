@@ -65,6 +65,13 @@ LIBRARIES = {
         "purl": "pkg:generic/squashfs-tools",
         "description": "unsquashfs reader from squashfs-tools, built into the "
                        "firmware"},
+    "dlmalloc": {
+        "objects": {"dlmalloc", "dlmalloc_target"},
+        "required": 1, "type": "library", "supplier": "Doug Lea",
+        "purl": "pkg:generic/dlmalloc",
+        "description": "Doug Lea's memory allocator",
+        "version_note": "dlmalloc states its release only in a source "
+                        "comment; neither the map nor the image carries it."},
     "linux-usb-host": {
         "objects": {"ehci-hcd", "ohci-hcd"},
         "required": 1, "type": "device-driver", "supplier": "Linux",

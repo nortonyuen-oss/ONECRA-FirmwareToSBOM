@@ -385,7 +385,8 @@ shasum -a 256 fw2sbom-portable-1.24.0.zip</pre>
         <div class="how">
           向量表架構識別、廠商 packetized / ISP-dump 格式自動去框、加密映像判定、
           內嵌標準資料(VESA E-EDID、DDC/CI MCCS)。Zephyr、FreeRTOS、mbed TLS、
-          lwIP、MCUboot、littlefs、Nordic 與 STM32 SDK 等 38 組簽章。
+          lwIP、MCUboot、littlefs、Nordic 與 STM32 SDK 等 39 組簽章。8051 韌體由 reset vector
+          認出 Keil C51 runtime。
         </div>
       </div>
       <div class="cov">
@@ -414,6 +415,16 @@ shasum -a 256 fw2sbom-portable-1.24.0.zip</pre>
         </div>
       </div>
       <div class="cov">
+        <div class="what">顯示器 / TV 控制器<span>MIPS / 8051 · scaler SoC</span></div>
+        <div><span class="state full">支援</span></div>
+        <div class="how">
+          不跑 Linux 的 big-endian MIPS 映像:gzip 壓縮的主程式、<strong>SquashFS 3.x</strong>
+          資源檔、內建的 zlib / libjpeg / Linux USB stack。8051 scaler 韌體讀出 EDID、
+          MCCS 與工具鏈。這類韌體幾乎沒有版本字串,附上廠商的
+          <strong>linker map</strong> 可以得到完整清單 —— 只有核對過是同一個 build 才採用。
+        </div>
+      </div>
+      <div class="cov">
         <div class="what">CCTV / NVR<span>Linux · 專有 SoC</span></div>
         <div><span class="state part">部分</span></div>
         <div class="how">
@@ -431,11 +442,11 @@ shasum -a 256 fw2sbom-portable-1.24.0.zip</pre>
         <div class="how">
           Intel flash descriptor 切區、firmware volume / file / section 走訪、
           LZMA 解壓。<strong>BIOS 是唯一一類字串比對找不到東西的韌體</strong> ——
-          一份公開 EDK2 映像,38 組簽章一個都沒命中 —— 所以清單來自結構:
+          一份公開 EDK2 映像,39 組簽章一個都沒命中 —— 所以清單來自結構:
           每個模組帶著自己的名字,名字被剝掉的還有 GUID。實測該映像
           <strong>123 個模組、119 個有名字</strong>,其中 112 個藏在一層
           1.4 MB→16 MB 的壓縮後面。<strong>CPU microcode</strong> 也逐一列出(CPUID 與
-          revision,即 Intel 安全公告比對的依據)。Management Engine 區照實報成未列舉。
+          revision,即 Intel 與 AMD 安全公告比對的依據)。Management Engine 區照實報成未列舉。
           <strong>Flash descriptor 那段目前只照公開規格寫,尚未對真實廠商 dump
           驗證。</strong>
         </div>

@@ -58,7 +58,7 @@ import vendor_sbom
 import build_map
 
 TOOL_NAME = "fw2sbom"
-TOOL_VERSION = "1.24.0"
+TOOL_VERSION = "1.25.0"
 
 MAX_FILE_SIZE = 512 * 1024 * 1024  # refuse anything over 512 MiB
 MAX_EVIDENCE_PER_COMPONENT = 8     # cap evidence entries kept per component
@@ -119,6 +119,8 @@ def _validate_signature(sig, source):
                          "database stores the versionless base and the version "
                          "is appended per match")
 
+    if not isinstance(sig.get("part_of", ""), str):
+        raise ValueError(f"{where} has a non-string 'part_of'")
     note = sig.get("version_note")
     if note is not None and (not isinstance(note, str) or not note.strip()):
         raise ValueError(f"{where} has an empty 'version_note'")
@@ -1810,6 +1812,61 @@ def merge_segment_hits(segments):
     return sorted(merged.values(), key=lambda h: -h["confidence"])
 
 
+# The reset code Keil's STARTUP.A51 assembles to: clear IDATA with a DJNZ loop,
+# optionally clear XDATA the same way, then set the stack pointer.
+KEIL_STARTUP = re.compile(
+    rb"\x78[\x7f\xff]\xe4\xf6\xd8\xfd"                         # IDATA
+    rb"(?:\x90..\x7f.\x7e.\xe4\xf0\xa3\xdf\xfc\xde\xfa)?"      # XDATA
+    rb".{0,24}?\x75\x81.", re.S)                                # MOV SP,#n
+
+
+def keil_c51_hit(payload, arm_info):
+    """The Keil C51 runtime, from the code the reset vector jumps to.
+
+    An 8051 image prints no toolchain banner, so nothing in it matches a
+    string signature. But the reset vector of anything built with Keil C51
+    lands on the startup module Keil ships, and that is a fixed sequence of
+    instructions at a place the hardware dictates - not a pattern found
+    somewhere in a megabyte of code.
+    """
+    if not (arm_info.get("mcs51") or {}).get("looks_like_mcs51") \
+            or payload[:1] != b"\x02":
+        return None
+    target = int.from_bytes(payload[1:3], "big")
+    match = KEIL_STARTUP.match(payload, target)
+    if not match:
+        return None
+    return {
+        "sig": {
+            "name": "keil-c51-runtime", "supplier": "Arm Keil",
+            "type": "library", "purl": "pkg:generic/keil-c51-runtime",
+            "description": "Keil C51 compiler startup and runtime library",
+            "pack": "toolchain", "patterns": [],
+            "version_note": "Keil's startup code carries no release number. "
+                            "The toolchain version is in the .m51 listing of "
+                            "the build; pass it with --build-map."},
+        "confidence": 0.9, "version": None,
+        "evidence": [({"regex": "STARTUP.A51 instruction sequence at the "
+                                "reset vector's target", "weight": 0.9},
+                      target, match.group(0).hex(" "), None)],
+    }
+
+
+def drop_parts_of_a_whole(hits, rootfs):
+    """Remove hits that are a piece of something already in the list.
+
+    A signature may name the component it is normally `part_of`: USB drivers
+    lifted from Linux are worth naming in firmware that is not Linux, and are
+    a duplicate of the kernel in firmware that is. An image with ELF binaries
+    in its root filesystem runs that kernel, whether or not it was readable.
+    """
+    names = {hit["sig"]["name"] for hit in hits}
+    userland = bool(((rootfs or {}).get("binaries") or {}).get("binary_count"))
+    return [hit for hit in hits
+            if not hit["sig"].get("part_of")
+            or not (hit["sig"]["part_of"] in names or userland)]
+
+
 def merge_hit_lists(primary, extra):
     """Combine two hit lists, keeping the better-evidenced sighting of each.
 
@@ -3253,6 +3310,10 @@ def run_analysis(delivered, source, name, min_str_len=6, verbose=False,
     if rootfs and rootfs.get("unread_files"):
         segments.append(unread_files_segment(rootfs["segment"],
                                              rootfs["unread_files"]))
+    hits = drop_parts_of_a_whole(hits, rootfs)
+    keil = keil_c51_hit(payload, arm_info)
+    if keil:
+        hits = merge_hit_lists(hits, [keil])
     packages = packages_to_components(rootfs)
     for hit in hits:
         log(f"match: {hit['sig']['name']} confidence={hit['confidence']} "

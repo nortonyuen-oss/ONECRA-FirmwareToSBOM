@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-squashfs - read-only SquashFS 4.0 reader, standard library only.
+squashfs - read-only SquashFS 4.0 and 3.x reader, standard library only.
 
 SquashFS is what almost every Linux-based router, gateway and NVR keeps its
 root filesystem in, and everything worth putting in an SBOM lives inside it:
@@ -70,14 +70,20 @@ def _decompress(compressor, blob, limit):
     """Decompress one block, refusing to produce more than `limit` bytes.
 
     The limit is the decompression-bomb guard: a few KB of crafted input can
-    otherwise expand to gigabytes.
+    otherwise expand to gigabytes. A block that does not decompress is this
+    module's own error, like every other kind of damage: a decompressor's
+    exception escaping from here once cost a whole SBOM.
     """
-    if compressor == "gzip":
-        return zlib.decompressobj().decompress(blob, limit)
-    if compressor == "xz":
-        return lzma.LZMADecompressor(lzma.FORMAT_XZ).decompress(blob, limit)
-    if compressor == "lzma":
-        return lzma.LZMADecompressor(lzma.FORMAT_ALONE).decompress(blob, limit)
+    try:
+        if compressor == "gzip":
+            return zlib.decompressobj().decompress(blob, limit)
+        if compressor == "xz":
+            return lzma.LZMADecompressor(lzma.FORMAT_XZ).decompress(blob, limit)
+        if compressor == "lzma":
+            return lzma.LZMADecompressor(lzma.FORMAT_ALONE).decompress(blob, limit)
+    except (zlib.error, lzma.LZMAError, EOFError) as e:
+        name = "zlib" if compressor == "gzip" else compressor
+        raise SquashFSError(f"a block does not decompress as {name}: {e}")
     raise SquashFSError(f"unsupported compressor: {compressor}")
 
 
@@ -373,10 +379,10 @@ def find_offsets(data, start=0):
 
 # SquashFS before 4.0 was written in the byte order of the machine that made
 # it, so a big-endian device carries 'sqsh'. Its layout differs from 4.0 from
-# the superblock down and this module does not read it - but the superblock is
-# enough to say what the region is and how long it is, which is the difference
-# between "a SquashFS 3.0 image we cannot list" and "unidentified, probably
-# encrypted".
+# the superblock down. 3.x is read by SquashFS3 below; 1.x and 2.x are not, but
+# the superblock is enough to say what the region is and how long it is, which
+# is the difference between "a SquashFS 2.1 image we cannot list" and
+# "unidentified, probably encrypted".
 LEGACY_MAGICS = ((b"sqsh", ">", "big-endian"), (b"hsqs", "<", "little-endian"))
 LEGACY_SUPERBLOCK_SIZE = 119
 LEGACY_BLOCK_LOG = range(12, 21)        # 4 KiB to 1 MiB
@@ -425,3 +431,208 @@ def find_legacy_offsets(data, start=0):
             found.append(at)
             at = data.find(magic, at + 4)
     return sorted(found)
+
+
+class SquashFS3(SquashFS):
+    """A SquashFS 3.x image, in either byte order. Same surface as SquashFS.
+
+    3.x is the format before SquashFS entered the mainline kernel, and what
+    devices built on older vendor SDKs still carry: TV and monitor
+    controllers, DVRs, early routers. It differs from 4.0 in three ways that
+    matter to a reader:
+
+      * It is written in the byte order of the machine it is for, so a
+        big-endian MIPS device carries a big-endian image.
+      * Inodes and directory entries are packed bitfields. The compiler laid
+        them out, so a big-endian image packs from the most significant bit
+        and a little-endian one from the least - the same fields sit at
+        different bit positions, not merely in different byte order.
+      * There is no compressor field: a 3.x image is zlib. Vendors did ship
+        LZMA variants, with nothing in the superblock to say so; those fail
+        to decompress here and are reported as unread, not guessed at.
+
+    The root directory is read before the image is accepted. The superblock
+    alone proves a filesystem is there, not that this reader understands it.
+    """
+
+    _BASE = 12                                  # the common inode header
+    _FLAG_CHECK = 1 << 2                        # metadata blocks carry a marker
+
+    def __init__(self, data, offset=0):
+        described = read_legacy_superblock(data, offset)
+        if described is None:
+            raise SquashFSError("no SquashFS 1.x-3.x superblock")
+        if described["version_major"] != 3:
+            raise SquashFSError(
+                f"SquashFS {described['version_major']}."
+                f"{described['version_minor']} is not supported; 3.x and 4.0 are")
+        self.data = data
+        self.offset = offset
+        self.warnings = []
+        self._meta_cache = {}
+        self._fragment_cache = collections.OrderedDict()
+        self._bytes_read = 0
+
+        self.byte_order = described["byte_order"]
+        self._order = ">" if self.byte_order == "big-endian" else "<"
+        self.version_major = 3
+        self.version_minor = described["version_minor"]
+        self.inode_count = described["inode_count"]
+        self.block_size = described["block_size"]
+        self.bytes_used = described["bytes_used"]
+        self.compressor = "gzip"
+        self.flags = data[offset + 36]
+        (self.mtime, self.root_ref) = struct.unpack_from(
+            self._order + "IQ", data, offset + 39)
+        (self.fragment_count,) = struct.unpack_from(
+            self._order + "I", data, offset + 55)
+        (self.inode_table, self.directory_table, self.fragment_table) = \
+            struct.unpack_from(self._order + "3Q", data, offset + 87)
+        for name in ("inode_table", "directory_table"):
+            if not LEGACY_SUPERBLOCK_SIZE <= getattr(self, name) < self.bytes_used:
+                raise SquashFSError(f"the {name.replace('_', ' ')} lies outside "
+                                    "the filesystem")
+        root = self.read_inode(self.root_ref)
+        if root["type"] not in DIR_TYPES:
+            raise SquashFSError("the root inode is not a directory")
+        self.listdir(root)
+
+    def _bits(self, raw, *widths):
+        """Unpack consecutive bitfields, in the order this image packs them."""
+        total = sum(widths)
+        value = int.from_bytes(raw[:(total + 7) // 8],
+                               "big" if self._order == ">" else "little")
+        out, used = [], 0
+        for width in widths:
+            shift = (((total + 7) // 8) * 8 - used - width
+                     if self._order == ">" else used)
+            out.append((value >> shift) & ((1 << width) - 1))
+            used += width
+        return out
+
+    def _metadata_block(self, position):
+        cached = self._meta_cache.get(position)
+        if cached:
+            return cached
+        at = self.offset + position
+        if position < 0 or at + 2 > len(self.data):
+            raise SquashFSError(f"metadata block past end of image at {position}")
+        (header,) = struct.unpack_from(self._order + "H", self.data, at)
+        size = header & 0x7FFF or 0x8000
+        start = at + (3 if self.flags & self._FLAG_CHECK else 2)
+        if start + size > len(self.data):
+            raise SquashFSError(f"bad metadata block size {size} at {position}")
+        blob = self.data[start:start + size]
+        block = blob if header & 0x8000 else _decompress(
+            self.compressor, blob, METADATA_MAX)
+        self._bytes_read += len(block)
+        if self._bytes_read > MAX_TOTAL_READ:
+            raise SquashFSError("image expands to more data than we will read")
+        result = (block, start + size - self.offset)
+        self._meta_cache[position] = result
+        return result
+
+    def read_inode(self, ref):
+        block, offset = self._split_ref(ref)
+        start = self.inode_table + block
+        # The last inode in the table may be shorter than the longest header,
+        # so read what is there and check each form against its own length.
+        head = self._available(start, offset, 40)
+        if len(head) < self._BASE:
+            raise SquashFSError("truncated inode")
+        inode_type, mode = self._bits(head, 4, 12)
+        (number,) = struct.unpack_from(self._order + "I", head, 8)
+        node = {"type": inode_type, "mode": mode, "inode": number, "ref": ref}
+
+        def need(length):
+            if len(head) < length:
+                raise SquashFSError("truncated inode")
+
+        if inode_type == INODE_DIR:
+            need(28)
+            size, off = self._bits(head[16:20], 19, 13)
+            (start_block,) = struct.unpack_from(self._order + "I", head, 20)
+            node.update(start_block=start_block, size=size, offset=off)
+        elif inode_type == INODE_LDIR:
+            need(31)
+            size, off = self._bits(head[16:21], 27, 13)
+            (start_block,) = struct.unpack_from(self._order + "I", head, 21)
+            node.update(start_block=start_block, size=size, offset=off)
+        elif inode_type in FILE_TYPES:
+            if inode_type == INODE_FILE:
+                need(32)
+                start_block, fragment, off, size = struct.unpack_from(
+                    self._order + "QIII", head, 12)
+                header_len = 32
+            else:
+                need(40)
+                _nlink, start_block, fragment, off, size = struct.unpack_from(
+                    self._order + "IQIIQ", head, 12)
+                header_len = 40
+            node.update(start_block=start_block, fragment=fragment,
+                        offset=off, size=size)
+            count = (size // self.block_size if fragment != NO_FRAGMENT
+                     else (size + self.block_size - 1) // self.block_size)
+            if count > MAX_FILE_BYTES // self.block_size + 1:
+                raise SquashFSError(f"implausible block count {count}")
+            raw = self._read_metadata(start, offset, header_len + 4 * count)
+            if len(raw) < header_len + 4 * count:
+                raise SquashFSError("truncated block list")
+            node["block_sizes"] = list(struct.unpack_from(
+                f"{self._order}{count}I", raw, header_len))
+        elif inode_type == INODE_SYMLINK:
+            need(18)
+            (target_size,) = struct.unpack_from(self._order + "H", head, 16)
+            if target_size > 4096:
+                raise SquashFSError("implausible symlink length")
+            raw = self._read_metadata(start, offset, 18 + target_size)
+            node["target"] = raw[18:].decode("utf-8", "replace")
+        return node
+
+    def _available(self, start, offset, length):
+        """Up to `length` metadata bytes: fewer at the end of the table."""
+        block, following = self._metadata_block(start)
+        out = block[offset:offset + length]
+        if len(out) < length and following < self.directory_table:
+            out += self._metadata_block(following)[0][:length - len(out)]
+        return out
+
+    def listdir(self, node):
+        size = node.get("size", 0)
+        if node["type"] not in DIR_TYPES or size <= 3:
+            return []
+        raw = self._read_metadata(self.directory_table + node["start_block"],
+                                  node["offset"], size - 3)
+        entries, i = [], 0
+        while i + 9 <= len(raw):
+            count = raw[i]
+            (start_block,) = struct.unpack_from(self._order + "I", raw, i + 1)
+            i += 9
+            for _ in range(count + 1):
+                if i + 5 > len(raw):
+                    break
+                offset, entry_type = self._bits(raw[i:i + 2], 13, 3)
+                name_size = raw[i + 2] + 1
+                name = raw[i + 5:i + 5 + name_size].decode("utf-8", "replace")
+                i += 5 + name_size
+                if name in (".", "..") or "/" in name or not name:
+                    continue
+                entries.append({"name": name, "type": entry_type,
+                                "ref": (start_block << 16) | offset})
+        return entries
+
+    def _fragment(self, index):
+        if index >= self.fragment_count:
+            raise SquashFSError(f"fragment {index} does not exist")
+        per_block = METADATA_MAX // 16
+        pointer_at = self.offset + self.fragment_table + 8 * (index // per_block)
+        if pointer_at + 8 > len(self.data):
+            raise SquashFSError("fragment table past end of image")
+        (block_start,) = struct.unpack_from(self._order + "Q", self.data, pointer_at)
+        within = index % per_block
+        raw = self._read_metadata(block_start, 0, 16 * (within + 1))
+        if len(raw) < 16 * (within + 1):
+            raise SquashFSError("truncated fragment table")
+        start, size, _unused = struct.unpack_from(self._order + "QII", raw,
+                                                  16 * within)
+        return start, size
