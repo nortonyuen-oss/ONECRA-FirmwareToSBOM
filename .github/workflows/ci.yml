@@ -17,13 +17,15 @@ jobs:
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    # Pinned: ubuntu-latest moved to 26.04, which has no Python 3.9 to install,
+    # and the failed job took the packaging and real-firmware jobs with it.
     strategy:
       fail-fast: false
       matrix:
         # Linux is where analysts run the CLI (Kali); Windows is what customers
         # get in the portable package. Oldest and newest supported Python, so a
         # version-specific regression shows up on one of them.
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
         python: ["3.9", "3.13"]
 
     steps:
@@ -68,7 +70,7 @@ jobs:
 
   real-firmware:
     name: Real vendor firmware
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: test
     steps:
       - uses: actions/checkout@v4
