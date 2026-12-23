@@ -34,6 +34,46 @@ timestamp,所以嗰啲 exe 嘅 hash 從來只係「嗰一次 build 嘅紀錄」,
 
 ---
 
+## v1.26.1
+
+| | |
+|---|---|
+| Tag | `v1.26.1` |
+| 程式碼 commit | `c3794afc2a89e696b847032716e4e254d2b62325` |
+| Build 日期 | 2026-12-23 |
+| CPython | 3.12.7 embeddable, amd64(python.org 官方),SHA-256 已釘住並驗證 |
+
+**使用方法:**下載 `fw2sbom-portable-1.26.1.zip`(唔好揀 Source code)→ 解壓縮 →
+雙擊 `Start-fw2sbom.bat`。
+
+- 解壓後得返啟動檔、`README.txt` 同一個 `app` 資料夾,唔使再喺 71 個檔案入面搵。
+- 未解壓就執行、或者下載咗原始碼,啟動檔會用中英文講清楚點做,唔再係搵唔到
+  `python.exe` 嘅錯誤。
+- 黑色視窗閂咗之後,網頁會講明服務已停止同點樣重開;韌體放錯落「廠商 SBOM／map」
+  嗰格會即刻提示。
+- 分析功能同 v1.26.0 完全一樣。v1.26.0 冇附上過下載檔,佢嘅內容全部喺呢版。
+
+### Portable 版(唯一交付形式)
+
+| | |
+|---|---|
+| 檔案 | `fw2sbom-portable-1.26.1.zip`(GitHub Release asset) |
+| 大小 | 11,363,499 bytes |
+| SHA-256 | `0d82d2151565c8451230c529375990babef477d18d6987ae29643211fcf20b56` |
+| 內容 | 72 個檔案 |
+| Reproducible | 是(fresh clone 重新 build,hash 一致) |
+
+### 包入面同 v1.26.0 唔同嘅檔案
+
+| 檔案 | SHA-256 |
+|---|---|
+| `Start-fw2sbom.bat` | `1df4f700bc7083595613975715537dd2c24cdb9b22d51ce79e8fa751815451d4` |
+| `README.txt` | `75099ecc0d3fdcd09df8aa71944e92c6aac339cb70a029942331dc6b9b696158` |
+| `app/service.py` | `1139c717b1ae0224cade74bfc24dbed043f95cd2ca3b0d5f2ae29e34e717ff6f` |
+| `app/fw2sbom.py`(只係版本號) | `238385b8027219444f267a640c8eab394944fe55e681b134c99cd081d2f50a97` |
+
+---
+
 ## v1.26.0
 
 | | |

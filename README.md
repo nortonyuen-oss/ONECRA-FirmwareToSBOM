@@ -1075,7 +1075,8 @@ port 都是獨佔綁定,被佔用的就跳過 —— 所以不會出現「服務
 ```
 
 腳本會下載官方 embeddable CPython、比對 `scripts/python-embed.sha256` 裡釘住的
-SHA-256(對不上就刪掉下載檔並中止)、把 fw2sbom 的檔案放到 `python.exe` 旁邊、
+SHA-256(對不上就刪掉下載檔並中止)、把 fw2sbom 的檔案放到 `app` 資料夾裡的
+`python.exe` 旁邊、
 用打包好的直譯器自己跑一次 smoke test,最後輸出 `dist-portable/fw2sbom-portable.zip`
 並印出要抄進 [RELEASE.md](RELEASE.md) 的 hash。
 
@@ -1096,11 +1097,12 @@ zip 是用 `scripts/make_deterministic_zip.py` 寫的(entry 排序、timestamp�
 # 2) 把 service.py / fw2sbom.py / evidence_report.py /
 #    onecra_logo.png / onecra_icon.png 複製到同一個資料夾(跟 python.exe 平行,
 #    不要放進子資料夾 —— 這樣 ._pth 的 "." 才找得到它們)
-# 3) 把 scripts/Start-fw2sbom.bat 一起複製進去
+# 3) 上面這個資料夾命名為 app,在它的外層放 scripts/Start-fw2sbom.bat 與
+#    scripts/portable-README.txt(改名 README.txt)—— 客戶解壓後只看到這三樣
 # 4) 整個資料夾壓成 zip
 ```
 
-- `.bat` 裡呼叫直譯器**一定要用 `"%~dp0python.exe"` 這種絕對路徑**,不能寫裸的
+- `.bat` 裡呼叫直譯器**一定要用 `"%~dp0app\python.exe"` 這種絕對路徑**,不能寫裸的
   `python.exe`——如果客戶電腦上另外裝過 Python 並加進 PATH,裸檔名會被系統 PATH
   上的那個 Python 搶先解析到,兩邊的 `pythonXY.dll` 版本對不上,`import socket`
   就會噴 `Module use of pythonXXX.dll conflicts with this version of Python`。
@@ -1279,6 +1281,7 @@ fw2sbom/
 │   ├── build-portable.ps1        # 打包免簽章 portable 版(驗 hash + smoke test)
 │   ├── make_deterministic_zip.py # 可重現的 zip writer(固定排序/timestamp)
 │   ├── Start-fw2sbom.bat         # portable 版的啟動器(會被複製進包裡)
+│   ├── portable-README.txt       # 包裡的 README.txt
 │   ├── fetch-corpus.py           # 下載 corpus 測試用的真實廠商韌體
 │   └── python-embed.sha256       # 釘住的官方 CPython embeddable hash
 ├── .github/workflows/ci.yml      # Linux + Windows 測試、schema 驗證、可重現打包
