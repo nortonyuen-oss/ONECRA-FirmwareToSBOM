@@ -111,6 +111,50 @@ class MipsBigEndianTest(unittest.TestCase):
                          ["MIPS (big-endian)"])
 
 
+class UnidentifiedCodeTest(unittest.TestCase):
+    """Code that was read but not named must not look like an empty device."""
+
+    CAPABILITY = (b"\x00type(LCD)\x00vcp(02 04 10 12 14(01 05 08) 16 18 1A)\x00"
+                  b"asset_eep(40)\x00mccs_ver(2.0)\x00")
+
+    def placeholders(self, bom):
+        return [c for c in bom["components"] if core.is_placeholder(c)]
+
+    def test_unattributed_code_is_recorded(self):
+        image = mips_code() + b"\x00Panel F/W V1.0 RC0\x00level %d\x00"
+        bom = run(image)["bom"]
+        found, = self.placeholders(bom)
+        self.assertIn("unidentified-code", found["name"])
+        texts = [p["value"] for p in found["properties"]
+                 if p["name"] == "fw2sbom:unattributed_version_text"]
+        self.assertEqual(texts, ["Panel F/W V1.0 RC0"])
+        self.assertNotIn("version", found)
+        self.assertIn(found["bom-ref"], bom["dependencies"][0]["dependsOn"])
+
+    def test_standard_data_does_not_account_for_the_code(self):
+        bom = run(mips_code() + self.CAPABILITY)["bom"]
+        self.assertEqual(len(bom["components"]), 2)
+        self.assertEqual(len(self.placeholders(bom)), 1)
+
+    def test_a_named_component_or_no_code_leaves_it_out(self):
+        named = mips_code() + b"\x00deflate 1.2.8 Copyright 1995-2013 Jean-loup Gailly\x00"
+        self.assertEqual(self.placeholders(run(named)["bom"]), [])
+        self.assertEqual(self.placeholders(run(b"plain words only\n" * 300)["bom"]), [])
+
+    def test_the_page_shows_a_notice_not_a_component(self):
+        result = service.analyze_bytes("a.bin", mips_code() + b"\x00App V2.10\x00")
+        self.assertEqual(result["components"], [])
+        self.assertEqual(result["unidentified_code"], {"versions": ["App V2.10"]})
+
+    def test_mccs_capability_kept_in_pieces(self):
+        found, = core.detect_mccs(bytes(64) + self.CAPABILITY)
+        self.assertEqual((found["version"], found["display_type"]), ("2.0", "LCD"))
+
+    def test_half_a_capability_is_not_one(self):
+        self.assertEqual(core.detect_mccs(b"\x00mccs_ver(2.0)\x00"), [])
+        self.assertEqual(core.detect_mccs(b"\x00vcp(02 04 10 12 14)\x00"), [])
+
+
 class Mcs51BankTest(unittest.TestCase):
     def test_a_banked_image_says_how_many_banks(self):
         info = core.analyze_mcs51(mcs51_image(banks=3))

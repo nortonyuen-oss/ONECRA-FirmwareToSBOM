@@ -557,6 +557,14 @@ def _cyclonedx_rows(ctx, bom):
         ["opaque placeholder components",
          sum(1 for c in bom["components"]
              if any(p["name"] == "fw2sbom:opaque" for p in c.get("properties", [])))],
+        ["unidentified program code",
+         next(("present - " + ("; ".join(
+                   p["value"] for p in c["properties"]
+                   if p["name"] == "fw2sbom:unattributed_version_text")
+                   or "no version text") + " - ask the supplier"
+               for c in bom["components"]
+               if any(p["name"] == "fw2sbom:unidentified_code"
+                      for p in c.get("properties", []))), "none")],
         ["SBOM file", ctx["sbom_filename"]],
     ]
 

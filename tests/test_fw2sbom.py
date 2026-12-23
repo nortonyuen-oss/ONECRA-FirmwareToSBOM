@@ -1529,8 +1529,13 @@ class ServiceTest(unittest.TestCase):
                 bom = json.loads(result["sbom_json"])
                 identified = [
                     c for c in bom["components"]
-                    if not any(p["name"] == "fw2sbom:opaque"
+                    if not any(p["name"] in ("fw2sbom:opaque",
+                                             "fw2sbom:unidentified_code")
                                for p in c.get("properties", []))]
+                # What is left off the list is still said on the page.
+                self.assertEqual(
+                    result["opaque_count"] + bool(result["unidentified_code"]),
+                    len(bom["components"]) - len(identified))
                 self.assertEqual(
                     [(row["name"], row["version"])
                      for row in result["components"]],

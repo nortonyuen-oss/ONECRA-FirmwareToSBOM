@@ -146,6 +146,7 @@ def _publish(result):
         "evidence_filename": result["evidence_filename"],
         "sbom_id": sbom_id,
         "opaque_count": result["opaque_count"],
+        "unidentified_code": result["unidentified_code"],
     }
 
 
@@ -812,6 +813,16 @@ function renderResult(data, fileName) {
         return '<li>' + r + '</li>';
       }).join('') + '</ul>';
     notice.classList.add('show');
+  } else if (data.unidentified_code) {
+    const versions = data.unidentified_code.versions;
+    notice.innerHTML =
+      '<b>程式碼讀得到，但認不出是哪一家的產品</b><br>' +
+      '這通常是晶片廠或製造商自己的程式。它已經以「unidentified-code」記錄在 SBOM 裡；' +
+      '請向供應商索取 SDK 名稱與版本，或他們的 SBOM，再放進上面的「廠商 SBOM」一起分析。' +
+      (versions.length ? '<br>映像裡有這些版本文字，可以拿去問供應商：<ul>' +
+        versions.map(function (v) { return '<li>' + escapeHtml(v) + '</li>'; }).join('') +
+        '</ul>' : '');
+    notice.classList.add('show');
   }
 
   tbody.innerHTML = '';
@@ -819,7 +830,9 @@ function renderResult(data, fileName) {
     tbody.innerHTML = '<tr><td colspan="4" class="empty">' +
       (data.opacity && data.opacity.opaque
         ? 'Payload 為 opaque，無可識別元件（SBOM 僅含 metadata + opaque component）'
-        : '未識別出任何已知元件（SBOM 僅含 metadata）') + '</td></tr>';
+        : data.unidentified_code
+          ? '未識別出任何已知元件（程式碼已記錄為「來源未識別」，見上方說明）'
+          : '未識別出任何已知元件（SBOM 僅含 metadata）') + '</td></tr>';
   } else {
     for (const c of data.components) {
       const tr = document.createElement('tr');
@@ -1357,15 +1370,16 @@ def summarise(bom):
     from the other.
 
     The one deliberate difference: a document also records the regions we could
-    not read, as components carrying `fw2sbom:opaque`. Those belong in an SBOM -
-    "we could not enumerate this" is a finding - but listing them on screen
-    beside the things we did identify would read as if we had identified them.
+    not read or could not attribute, as placeholder components. Those belong in
+    an SBOM - "we could not enumerate this" is a finding - but listing them on
+    screen beside the things we did identify would read as if we had identified
+    them. The page shows them as a notice instead.
     """
     rows = []
     for component in bom.get("components", []):
         properties = {p["name"]: p["value"]
                       for p in component.get("properties", [])}
-        if properties.get("fw2sbom:opaque") == "true":
+        if core.is_placeholder(component):
             continue
         confidence = properties.get("fw2sbom:confidence")
         rows.append({
@@ -1377,6 +1391,16 @@ def summarise(bom):
                                              "signature"),
         })
     return rows
+
+
+def unidentified_code(bom):
+    """What the page says about code that was read but not attributed."""
+    for component in bom.get("components", []):
+        properties = component.get("properties", [])
+        if {"name": "fw2sbom:unidentified_code", "value": "true"} in properties:
+            return {"versions": [p["value"] for p in properties if p["name"]
+                                 == "fw2sbom:unattributed_version_text"]}
+    return None
 
 
 def read_vendor_sboms(uploads):
@@ -1508,6 +1532,7 @@ def analyze_bytes(filename, data, vendor_uploads=None, progress=None):
         "firmware_filename": os.path.basename(name),
         "sha256": hashlib.sha256(delivered).hexdigest(),
         "opaque_count": opaque_count,
+        "unidentified_code": unidentified_code(bom),
         "sbom_json": json.dumps(bom, indent=2),
         "sbom_filename": sbom_filename,
         "spdx_json": json.dumps(spdx, indent=2),

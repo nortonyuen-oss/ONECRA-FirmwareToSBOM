@@ -58,7 +58,7 @@ import vendor_sbom
 import build_map
 
 TOOL_NAME = "fw2sbom"
-TOOL_VERSION = "1.26.1"
+TOOL_VERSION = "1.26.2"
 
 MAX_FILE_SIZE = 512 * 1024 * 1024  # refuse anything over 512 MiB
 MAX_EVIDENCE_PER_COMPONENT = 8     # cap evidence entries kept per component
@@ -712,6 +712,12 @@ def detect_edid_blocks(data):
 
 MCCS_VERSION_RX = re.compile(rb"mccs_ver\((\d+\.\d+)\)")
 MCCS_CAPABILITY_RX = re.compile(rb"prot\((?:monitor|display)\)type\(([A-Za-z]+)\)")
+# Some firmware keeps the capability string as separate C strings and joins them
+# when the host asks. Each piece is still in MCCS syntax: the control list and
+# the version must both be there, close together.
+MCCS_SPLIT_RX = re.compile(rb"\x00vcp\((?=[^\x00]{8})")
+MCCS_SPLIT_WINDOW = 2048
+MCCS_TYPE_RX = re.compile(rb"type\(([A-Za-z]+)\)\x00")
 
 
 def detect_mccs(data):
@@ -726,6 +732,23 @@ def detect_mccs(data):
             "display_type": m.group(1).decode("ascii", "replace"),
             "version": version_match.group(1).decode() if version_match else None,
             "text": text.decode("ascii", "replace"),
+        })
+    if found:
+        return found
+    for m in MCCS_SPLIT_RX.finditer(data):
+        start = m.start() + 1
+        version_match = MCCS_VERSION_RX.search(data, start,
+                                               start + MCCS_SPLIT_WINDOW)
+        if not version_match:
+            continue
+        kinds = MCCS_TYPE_RX.findall(data[max(0, start - 256):start])
+        found.append({
+            "offset": start,
+            "display_type": (kinds[-1].decode("ascii") if kinds
+                             else "not declared beside it"),
+            "version": version_match.group(1).decode(),
+            "text": data[start:start + 1024].split(b"\x00")[0][:220]
+                    .decode("ascii", "replace"),
         })
     return found
 
@@ -2400,6 +2423,80 @@ def detected_format(source, segments):
     return " + ".join(parts[:6]) or None
 
 
+# Version-like text that names no product: "V1.0", "ver. 2.13". Quoted so the
+# supplier can be asked about it, never used as a component version.
+VERSION_TEXT_RX = re.compile(r"(?:^|[^A-Za-z0-9])[Vv](?:er\.?\s*)?\d{1,3}\.\d{1,3}")
+MAX_VERSION_TEXTS = 8
+UNIDENTIFIED_CODE_REF = "firmware-unidentified-code"
+
+
+def unidentified_code(fname, payload, arm_info, components, min_str_len=6):
+    """The component that says "there is a program here and we cannot name it".
+
+    An opaque region gets a component saying its contents are unknown. Code we
+    could read but not attribute got nothing, so a controller image made of one
+    vendor's own program produced an SBOM that looked as if it held no software
+    at all. Only when the instruction set was identified - that is what shows
+    there is code - and nothing but standard data was named.
+    """
+    def is_data(component):
+        return {"name": "fw2sbom:evidence_class",
+                "value": "embedded-standard-data"} in component.get(
+                    "properties", [])
+
+    if (payload is None or not arm_info.get("label")
+            or any(not is_data(c) for c in components)):
+        return None
+    strings = [text for _, text in extract_strings(payload, min_str_len)]
+    versions = []
+    for text in strings:
+        text = text.strip()
+        if (len(text) <= 80 and text not in versions
+                and VERSION_TEXT_RX.search(text)):
+            versions.append(text)
+    reasons = [f"instruction set identified: {arm_info['label']}"]
+    reasons += arm_info["details"][-1:]
+    reasons.append(f"{len(strings)} string(s) compared with "
+                   f"{len(get_signatures())} signatures; none matched")
+    return {
+        "type": "firmware",
+        "bom-ref": UNIDENTIFIED_CODE_REF,
+        "name": f"{fname}:unidentified-code",
+        "description":
+            f"Program code for {arm_info['label']} that was read but could not "
+            "be attributed to a known product. It may be the manufacturer's "
+            "own work, a chip vendor's SDK, or contain third-party parts that "
+            "leave no trace. Ask the firmware supplier for the SDK name and "
+            "version, or for their SBOM.",
+        "hashes": [{"alg": a, "content": h}
+                   for a, h in file_hashes(payload).items()],
+        "evidence": {
+            "identity": [{
+                "field": "name",
+                "confidence": 0.0,
+                "methods": [{"technique": "binary-analysis", "confidence": 0.0,
+                             "value": reason} for reason in reasons],
+            }],
+            "occurrences": [{"location": fname,
+                             "additionalContext": f"{len(payload)} payload bytes"}],
+        },
+        "properties": [
+            {"name": "fw2sbom:unidentified_code", "value": "true"},
+            {"name": "fw2sbom:analysis_result",
+             "value": "code present, origin not identified; supplier "
+                      "information required"},
+            {"name": "fw2sbom:payload_size_bytes", "value": str(len(payload))},
+        ] + [{"name": "fw2sbom:unattributed_version_text", "value": text}
+             for text in versions[:MAX_VERSION_TEXTS]],
+    }
+
+
+def is_placeholder(component):
+    """True for a component that records what we could not identify."""
+    return any(p["name"] in ("fw2sbom:opaque", "fw2sbom:unidentified_code")
+               and p["value"] == "true" for p in component.get("properties", []))
+
+
 def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_strings,
                container=None, opacity=None, payload=None, standards=None,
                firmware_version=None, segments=None, rootfs=None, packages=None,
@@ -3237,6 +3334,11 @@ def build_sbom(input_path, data, file_magic, arm_info, hits, min_str_len, n_stri
         })
         dep_refs.append(ref)
 
+    unnamed = unidentified_code(fname, payload, arm_info, components, min_str_len)
+    if unnamed:
+        components.append(unnamed)
+        dep_refs.append(unnamed["bom-ref"])
+
     bom = {
         "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
         "bomFormat": "CycloneDX",
@@ -3761,7 +3863,8 @@ def analyze_to_files(path, stem, out_dir, fmt="both", pretty=False,
     architecture = result["arm_info"]["label"] or (
         (rootfs.get("binaries") or {}).get("architecture") or "")
     release = (rootfs.get("os_release") or {}).get("description", "")
-    return {"components": len(components) - opaque, "opaque": opaque,
+    return {"components": sum(1 for c in components if not is_placeholder(c)),
+            "opaque": opaque,
             "architecture": architecture, "distribution": release,
             "format": (source["format"] if not archive
                        else f"update package of {len(archive['images'])} images"
@@ -4249,6 +4352,10 @@ def main(argv=None):
         print(f"[fw2sbom] recorded as {count} opaque component(s); obtain a "
               "plaintext image or the vendor's SBOM to complete the inventory",
               file=sys.stderr)
+    elif any(c["bom-ref"] == UNIDENTIFIED_CODE_REF for c in bom["components"]):
+        print("[fw2sbom] the program code itself was read but not attributed to "
+              "a known product; it is recorded as unidentified - ask the "
+              "supplier for the SDK name and version", file=sys.stderr)
     elif not total:
         print("[fw2sbom] no known components matched; SBOM contains metadata only",
               file=sys.stderr)
