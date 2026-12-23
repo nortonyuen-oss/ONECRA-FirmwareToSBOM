@@ -3,7 +3,9 @@
 # machine. This repo has core.autocrlf=true, which would otherwise rewrite the
 # sources on checkout and silently change the published hash.
 *.py   text eol=lf
-*.bat  text eol=lf
+# cmd.exe looks for goto labels assuming CRLF and can miss them without it.
+*.bat  text eol=crlf
+scripts/portable-README.txt text eol=crlf
 *.ps1  text eol=lf
 *.json text eol=lf
 # LICENSE has no extension, and it ships inside the package as

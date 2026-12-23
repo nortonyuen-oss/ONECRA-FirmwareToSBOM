@@ -54,11 +54,16 @@ Set-StrictMode -Version Latest
 
 $RepoRoot  = Split-Path -Parent $PSScriptRoot
 $DistDir   = Join-Path $RepoRoot 'dist-portable'
-$StageDir  = Join-Path $DistDir 'fw2sbom-portable'
+# What a customer sees after extracting: the launcher, a README, and one folder
+# holding everything else. With 70 files at the top level nobody could tell
+# which one to open.
+$PackageDir = Join-Path $DistDir 'fw2sbom-portable'
+$StageDir  = Join-Path $PackageDir 'app'
 $ZipPath   = Join-Path $DistDir 'fw2sbom-portable.zip'
 $PinFile   = Join-Path $PSScriptRoot 'python-embed.sha256'
 $ZipWriter = Join-Path $PSScriptRoot 'make_deterministic_zip.py'
 $BatSource = Join-Path $PSScriptRoot 'Start-fw2sbom.bat'
+$ReadmeSource = Join-Path $PSScriptRoot 'portable-README.txt'
 
 # fw2sbom's own files, copied in beside python.exe. They must sit at the same
 # level as the interpreter: pythonXY._pth puts "." on sys.path, and "." is the
@@ -235,9 +240,9 @@ if ($pinnedHash) {
 # --------------------------------------------------------------------------- #
 # 3. Stage: interpreter, then fw2sbom's files beside it
 # --------------------------------------------------------------------------- #
-if (Test-Path -LiteralPath $StageDir) {
-    Write-Step "clearing $StageDir"
-    Remove-Item -LiteralPath $StageDir -Recurse -Force
+if (Test-Path -LiteralPath $PackageDir) {
+    Write-Step "clearing $PackageDir"
+    Remove-Item -LiteralPath $PackageDir -Recurse -Force
 }
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
@@ -256,7 +261,8 @@ foreach ($entry in $PayloadRenamed.GetEnumerator()) {
     Copy-Item -LiteralPath (Join-Path $RepoRoot $entry.Key) `
         -Destination (Join-Path $StageDir $entry.Value) -Force
 }
-Copy-Item -LiteralPath $BatSource -Destination $StageDir -Force
+Copy-Item -LiteralPath $BatSource -Destination $PackageDir -Force
+Copy-Item -LiteralPath $ReadmeSource -Destination (Join-Path $PackageDir 'README.txt') -Force
 
 $stagedPython = Join-Path $StageDir 'python.exe'
 if (-not (Test-Path -LiteralPath $stagedPython)) {
@@ -338,7 +344,7 @@ if (Test-Path -LiteralPath $ZipPath) {
     Remove-Item -LiteralPath $ZipPath -Force
 }
 Write-Step 'writing deterministic archive'
-& $stagedPython $ZipWriter $StageDir $ZipPath
+& $stagedPython $ZipWriter $PackageDir $ZipPath
 if ($LASTEXITCODE -ne 0) {
     throw "deterministic zip writer failed (exit $LASTEXITCODE)"
 }
@@ -358,7 +364,10 @@ Write-Host "  fw2sbom   $ToolVersion"
 Write-Host "  cpython   $PythonVersion ($Architecture)"
 Write-Host ''
 Write-Host 'Payload file hashes (the part that is ours):'
-$ourFiles = @($PayloadFromRoot) + @('Start-fw2sbom.bat') + @($PayloadRenamed.Values)
+foreach ($name in @('Start-fw2sbom.bat', 'README.txt')) {
+    Write-Host ("  {0,-32} {1}" -f $name, (Get-Sha256 (Join-Path $PackageDir $name)))
+}
+$ourFiles = @($PayloadFromRoot) + @($PayloadRenamed.Values)
 foreach ($name in $PayloadDirs) {
     $ourFiles += Get-ChildItem -LiteralPath (Join-Path $StageDir $name) -Recurse -File |
         ForEach-Object { "$name/" + $_.Name }
