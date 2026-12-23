@@ -1,6 +1,6 @@
 # 專案狀態
 
-快照日期:**2026-12-23** · 版本 **v1.26.1**
+快照日期:**2026-12-23** · 版本 **v1.26.2**
 
 這份是「現在站在哪裡」的單頁摘要。逐個 release 的細節在 [RELEASE.md](RELEASE.md),
 完整的分階段計劃與缺口分析在 roadmap 文件。
@@ -68,6 +68,7 @@ fw2sbom 從 firmware 二進位映像產生 **CycloneDX 1.6 / SPDX 2.3** SBOM,每
 | `v1.25.0` | SquashFS 3.x(兩種位元組序);一份映像多個壓縮流;非 Linux 韌體裡的 Linux USB stack;Keil C51 runtime;AMD microcode;修正壞掉的 SquashFS 區塊令整份 SBOM 失敗 |
 | `v1.26.0` | 更新包整包分析;Android sparse / boot image、Trident 檔頭;16-bit x86;修正同一元件多個版本只報一個、OpenSSL 雙字母版本截短、掃描上限沒有寫明 |
 | `v1.26.1` | 交付套件簡化:解壓後只見啟動檔、README 與 `app` 資料夾;未解壓或下載原始碼時啟動檔會說明做法 |
+| `v1.26.2` | 讀到但認不出來源的程式碼記為 `unidentified-code` 元件;修正分段儲存的 MCCS 能力字串漏報 |
 | `v1.7.0` | **Phase 2 第一階段**:容器走訪、解壓、SquashFS 4.0 reader、opkg / dpkg / apk 套件資料庫、發行版識別、真實韌體 corpus 測試 |
 
 ### 工程現況

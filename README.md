@@ -200,6 +200,10 @@ payload 去框後會做 opacity 判定:
 | 重複的 16-byte 對齊區塊 | ECB 模式或重複 keystream 的跡象 |
 | 壓縮容器 magic | gzip / xz / lzma / lz4 / zstd / zip / squashfs / uImage |
 
+同樣地,程式碼讀得到但比對不到任何已知產品時,會記錄一個 `unidentified-code` 元件
+(`fw2sbom:unidentified_code`),附上映像裡的版本文字供向供應商查詢;這些文字只是引用,
+不會當成元件版本。
+
 判定為 opaque 時,SBOM **不會**只是空的:會產生一個 `firmware` 型別的 opaque
 component(帶 payload 的 SHA-256/SHA-1/MD5、entropy 等 evidence,confidence 0.0),
 並在 metadata 加上 `fw2sbom:opacity_disclaimer`,明確說明「內容加密,靜態分析無法

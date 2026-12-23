@@ -34,6 +34,44 @@ timestamp,所以嗰啲 exe 嘅 hash 從來只係「嗰一次 build 嘅紀錄」,
 
 ---
 
+## v1.26.2
+
+| | |
+|---|---|
+| Tag | `v1.26.2` |
+| 程式碼 commit | `6a8d33f7ce80a57f8f70bc460087a7f8a542c967` |
+| Build 日期 | 2026-12-23 |
+| CPython | 3.12.7 embeddable, amd64(python.org 官方),SHA-256 已釘住並驗證 |
+
+**使用方法:**下載 `fw2sbom-portable-1.26.2.zip`(唔好揀 Source code)→ 解壓縮 →
+雙擊 `Start-fw2sbom.bat`。
+
+- **讀到但認唔出來源嘅程式碼,而家會寫入 SBOM。** 以前如果成個韌體都係廠商自己嘅
+  程式,會得返一份空嘅 SBOM,睇落好似入面冇軟件。而家會有一個
+  `unidentified-code` 項目,列出架構、hash 同映像入面嘅版本文字,方便向供應商查詢。
+- **修正漏報 VESA MCCS:** 韌體將 DDC/CI 能力字串拆開幾段儲存時,以前認唔到。
+- 包含 v1.26.0 同 v1.26.1 嘅全部內容 —— 嗰兩版冇附上過下載檔。
+
+### Portable 版(唯一交付形式)
+
+| | |
+|---|---|
+| 檔案 | `fw2sbom-portable-1.26.2.zip`(GitHub Release asset) |
+| 大小 | 11,365,653 bytes |
+| SHA-256 | `65092a6439d996e735e8eae51a035a9a29a51091324c5bc4092e5204f8fb2eed` |
+| 內容 | 72 個檔案 |
+| Reproducible | 是(fresh clone 重新 build,hash 一致) |
+
+### 包入面同 v1.26.1 唔同嘅檔案
+
+| 檔案 | SHA-256 |
+|---|---|
+| `app/fw2sbom.py` | `65631bf07b5656995b829c45ebe8ca422b4f42b54246d5a568cdd62c53b08e00` |
+| `app/service.py` | `1b9a78b96e3b35898f46728ee1865519397b8001ed4919f03a14e91ce50cec9a` |
+| `app/evidence_report.py` | `4c43eadc7c2825661efd5350d7615b20acbb1e3527668c501a636e5c7007d995` |
+
+---
+
 ## v1.26.1
 
 | | |

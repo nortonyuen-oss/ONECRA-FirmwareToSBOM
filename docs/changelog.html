@@ -154,9 +154,32 @@
 
     <article class="rel">
       <div class="stamp">
-        <span class="ver">1.26.1</span>
+        <span class="ver">1.26.2</span>
         <span class="date">2026-12-23</span>
         <span class="tag current">目前版本</span>
+      </div>
+      <div>
+        <h2>認不出來源的程式碼,不再是一份空的 SBOM</h2>
+        <p>
+          有些韌體整份都是廠商自己的程式,比對不到任何已知元件。現在 SBOM 會明確記錄
+          <strong>「這裡有程式碼,來源未識別」</strong>,並列出映像裡的版本文字,方便向供應商
+          查詢。
+        </p>
+        <div class="fixed">
+          <div class="h">修正:漏報 VESA MCCS</div>
+          <p>顯示器韌體把 DDC/CI 能力字串拆成幾段存放時,以前認不出來。</p>
+        </div>
+        <div class="pkg">
+          <span><span class="k">大小</span> <span class="v">11,365,653 bytes</span></span>
+          <span><span class="k">SHA-256</span> <span class="v">65092a6439d996e735e8eae51a035a9a29a51091324c5bc4092e5204f8fb2eed</span></span>
+        </div>
+      </div>
+    </article>
+
+    <article class="rel">
+      <div class="stamp">
+        <span class="ver">1.26.1</span>
+        <span class="date">2026-12-23</span>
       </div>
       <div>
         <h2>解壓後一眼就知道要打開哪個檔案</h2>
@@ -166,8 +189,7 @@
           重新開啟。分析功能與 1.26.0 相同。
         </p>
         <div class="pkg">
-          <span><span class="k">大小</span> <span class="v">11,363,499 bytes</span></span>
-          <span><span class="k">SHA-256</span> <span class="v">0d82d2151565c8451230c529375990babef477d18d6987ae29643211fcf20b56</span></span>
+          <span><span class="k">下載</span> <span class="v">沒有單獨發佈,內容包含在 1.26.2</span></span>
         </div>
       </div>
     </article>
@@ -201,7 +223,7 @@
           </p>
         </div>
         <div class="pkg">
-          <span><span class="k">下載</span> <span class="v">沒有單獨發佈,內容包含在 1.26.1</span></span>
+          <span><span class="k">下載</span> <span class="v">沒有單獨發佈,內容包含在 1.26.2</span></span>
         </div>
       </div>
     </article>
