@@ -12,6 +12,7 @@ synthesised from the published layouts.
     python tests/test_update_packages.py
 """
 
+import functools
 import gzip
 import io
 import os
@@ -24,11 +25,13 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 import archive_input                                    # noqa: E402
 import container                                        # noqa: E402
 import fw2sbom as core                                  # noqa: E402
 import image_input                                      # noqa: E402
+import make_fixtures                                    # noqa: E402
 import service                                          # noqa: E402
 import sparse                                           # noqa: E402
 import spdx_report                                      # noqa: E402
@@ -40,9 +43,10 @@ def setUpModule():
     core.load_signatures()
 
 
+@functools.lru_cache(maxsize=None)
 def fixture(name):
-    with open(os.path.join(ROOT, "tests", "fixtures", name), "rb") as f:
-        return f.read()
+    # Built here: tests/fixtures is generated output, absent from a checkout.
+    return make_fixtures.FIXTURES[name]()
 
 
 def deliver(data, name="delivery.bin", member=None):
