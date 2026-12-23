@@ -309,7 +309,7 @@
     <div class="product">fw2sbom</div>
     <div class="links">
       <a href="changelog.html">版本說明</a>
-      <span class="ver">v1.25.0 · 2026-12-23</span>
+      <span class="ver">v1.26.0 · 2026-12-23</span>
     </div>
   </div>
 </header>
@@ -329,14 +329,14 @@
 
     <div class="getit">
       <div class="dl">
-        <a class="dl-btn" id="dl" href="https://github.com/nortonyuen-oss/ONECRA-FirmwareToSBOM/releases/download/v1.25.0/fw2sbom-portable-1.25.0.zip">
+        <a class="dl-btn" id="dl" href="https://github.com/nortonyuen-oss/ONECRA-FirmwareToSBOM/releases/download/v1.26.0/fw2sbom-portable-1.26.0.zip">
           下載 Windows 版
-          <span class="sub">fw2sbom-portable-1.25.0.zip · 10.8 MB</span>
+          <span class="sub">fw2sbom-portable-1.26.0.zip · 10.8 MB</span>
         </a>
         <dl>
-          <dt>版本</dt><dd>1.25.0</dd>
+          <dt>版本</dt><dd>1.26.0</dd>
           <dt>直譯器</dt><dd>CPython 3.12.7 (embeddable)</dd>
-          <dt>內容</dt><dd>70 個檔案</dd>
+          <dt>內容</dt><dd>71 個檔案</dd>
           <dt>簽章</dt><dd>無 — 見右</dd>
         </dl>
         <p class="count" id="count"></p>
@@ -355,12 +355,12 @@
           Windows SmartScreen 的「未知發行者」警告,但也因此沒有數位簽章可以驗。
           請改用雜湊核對:
         </p>
-        <div class="hash">SHA-256<br>76bff920d9b320518c7a6f5db568d80bb444f69d26efc91b2ce23cb9da8d5625</div>
+        <div class="hash">SHA-256<br>a82e8a4e4109bc086d6d47f1cc3b8a26266671b761947c06da2810e64198b9a3</div>
         <pre><span class="c"># Windows PowerShell</span>
-Get-FileHash -Algorithm SHA256 .\fw2sbom-portable-1.25.0.zip
+Get-FileHash -Algorithm SHA256 .\fw2sbom-portable-1.26.0.zip
 
 <span class="c"># macOS / Linux</span>
-shasum -a 256 fw2sbom-portable-1.25.0.zip</pre>
+shasum -a 256 fw2sbom-portable-1.26.0.zip</pre>
         <p>
           這個套件是<strong>可重現</strong>的:同一個原始碼版本、同一個官方 CPython,
           任何人在任何機器上重新打包都會得到位元組完全相同的檔案,因此也會得到上面
@@ -385,7 +385,7 @@ shasum -a 256 fw2sbom-portable-1.25.0.zip</pre>
         <div class="how">
           向量表架構識別、廠商 packetized / ISP-dump 格式自動去框、加密映像判定、
           內嵌標準資料(VESA E-EDID、DDC/CI MCCS)。Zephyr、FreeRTOS、mbed TLS、
-          lwIP、MCUboot、littlefs、Nordic 與 STM32 SDK 等 39 組簽章。8051 韌體由 reset vector
+          lwIP、MCUboot、littlefs、Nordic 與 STM32 SDK 等 40 組簽章。8051 韌體由 reset vector
           認出 Keil C51 runtime。
         </div>
       </div>
@@ -415,13 +415,15 @@ shasum -a 256 fw2sbom-portable-1.25.0.zip</pre>
         </div>
       </div>
       <div class="cov">
-        <div class="what">顯示器 / TV 控制器<span>MIPS / 8051 · scaler SoC</span></div>
+        <div class="what">顯示器 / TV 控制器<span>ARM / MIPS / 8051 / x86-16 · scaler SoC</span></div>
         <div><span class="state full">支援</span></div>
         <div class="how">
           不跑 Linux 的 big-endian MIPS 映像:gzip 壓縮的主程式、<strong>SquashFS 3.x</strong>
           資源檔、內建的 zlib / libjpeg / Linux USB stack。8051 scaler 韌體讀出 EDID、
           MCCS 與工具鏈。這類韌體幾乎沒有版本字串,附上廠商的
           <strong>linker map</strong> 可以得到完整清單 —— 只有核對過是同一個 build 才採用。
+          電視與看板的<strong>更新包</strong>(一個 zip 裡多份分割區映像)整包分析,包括
+          <strong>Android sparse image</strong> 與 boot image,並註明每個元件在哪一份映像。
         </div>
       </div>
       <div class="cov">
@@ -591,9 +593,9 @@ shasum -a 256 fw2sbom-portable-1.25.0.zip</pre>
 <footer>
   <div class="wrap">
     <strong>Onecra</strong>
-    <span>fw2sbom v1.25.0 — 韌體 SBOM 產生器</span>
+    <span>fw2sbom v1.26.0 — 韌體 SBOM 產生器</span>
     <a href="changelog.html" style="color:var(--on-dark);text-decoration:none;border-bottom:1px solid var(--on-dark-rule)">版本說明</a>
-    <span class="right">SHA-256 76bff920…da8d5625</span>
+    <span class="right">SHA-256 a82e8a4e…4198b9a3</span>
     <span style="flex-basis:100%;font-size:12.5px;opacity:.75">
       © 2026 Onecra. 專有軟體,保留一切權利。套件內含 python.org 官方發佈的
       CPython(PSF 授權),詳見套件中的 <code style="font-family:var(--mono)">THIRD-PARTY-NOTICES.txt</code>。
@@ -618,7 +620,7 @@ shasum -a 256 fw2sbom-portable-1.25.0.zip</pre>
 // releases at all, the page works exactly as it does without JavaScript.
 (function () {
   var REPO = "nortonyuen-oss/ONECRA-FirmwareToSBOM";
-  var ASSET = "fw2sbom-portable-1.25.0.zip";   // must match the hash above
+  var ASSET = "fw2sbom-portable-1.26.0.zip";   // must match the hash above
   var PREFIX = "fw2sbom-portable-";
 
   var button = document.getElementById("dl");

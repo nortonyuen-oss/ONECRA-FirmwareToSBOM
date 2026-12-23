@@ -34,7 +34,86 @@ timestamp,所以嗰啲 exe 嘅 hash 從來只係「嗰一次 build 嘅紀錄」,
 
 ---
 
+## v1.26.0
+
+| | |
+|---|---|
+| Tag | `v1.26.0` |
+| 程式碼 commit | `575064942f132f8476ec0e2582293c749238fbf2` |
+| Build 日期 | 2026-12-23 |
+| CPython | 3.12.7 embeddable, amd64(python.org 官方),SHA-256 已釘住並驗證 |
+
+包含 v1.25.0 嘅全部內容 —— v1.25.0 冇單獨發佈過下載檔。
+
+### Portable 版(唯一交付形式)
+
+| | |
+|---|---|
+| 檔案 | `fw2sbom-portable-1.26.0.zip`(GitHub Release asset) |
+| 大小 | 11,360,287 bytes |
+| SHA-256 | `a82e8a4e4109bc086d6d47f1cc3b8a26266671b761947c06da2810e64198b9a3` |
+| 內容 | 71 個檔案 |
+| Reproducible | 是(fresh clone 重新 build,hash 一致) |
+
+### 包入面屬於我哋嘅檔案
+
+| 檔案 | SHA-256 |
+|---|---|
+| `fw2sbom.py` | `464ab9b7b30d8c1b1eb576c2559dd0a173d94a6162c00e76862995bc792c0003` |
+| `container.py` | `0f26b5a31bd81b50f2cf4cb47f21d0c9d350f9db31732644aded9f2b71b93f2d` |
+| `archive_input.py` | `e2dcf053a567d10c83cb484dc441e725fd292043d01d61cab31838cb6cc7f102` |
+| `sparse.py` | `30ab6c29ac640ebfb18efad742f05914f9abb34b18907c46c9f6f92694de9876` |
+| `vendor_container.py` | `d38c5ebcaf1e81a2c35f6d73131ae704c263e8128e912d909c7765f07699057c` |
+| `squashfs.py` | `19a0596e8df31cc48898921b28df3d3c86f4e54cd62415bf2ca3c006fa855bae` |
+| `ext.py` | `c32058b2b21d55789dfd2cb13d9aa0bf7d53734fe2e38b573b2a57d27a6e0b88` |
+| `vendor_sbom.py` | `db401a3c54725a961ab2388cf7ca9d220245fab84949988d5979cc8e977cb482` |
+| `evidence_report.py` | `6ce954af539542c96e84ff3e6621e4ecb4561617a9e8c77b02585e9472fd7b18` |
+| `service.py` | `eb6525792effdd42ec7db064d49cbb448f06d41f7ac484cb5a525e6a540c883d` |
+| `signatures/linux.json` | `c6f37cd433a5ef14ae71900cbb18cae628c128193930ec101db7f5680f54b2ad` |
+| `signatures/mcu-lib.json` | `fe2013e9d9c3b486b22fd4c296802af0b98ebccd867e6bc7f98107bc878c21fe` |
+| `signatures/vendor-st.json` | `686bd27e85fb8ca232d6b393c119a0a34e7e667c75df7efee624da6ff41bb802` |
+
+其餘檔案與 v1.25.0 相同。
+
+### 修正:同一個元件有兩個版本時,只會報一個
+
+一部裝置可以同時有共用嘅 `libz.so.1.2.8`,同埋某支程式靜態連結咗嘅 zlib 1.1.4。之前嘅
+版本每個名只留一個版本,另一個冇聲冇息咁唔見咗,下游嘅 CVE 比對就會漏。而家每個明確
+讀到嘅版本各自係一個元件。**用舊版做過 CVE 比對嘅 Linux 韌體,建議重新分析一次。**
+
+### 修正:其他會漏報而冇講明嘅情況
+
+- OpenSSL 版本尾有兩個字母(`0.9.8zc`、`1.0.2zg`)會俾截斷成一個。
+- SquashFS 入面大過 64 MB 嘅檔案連檔名都冇列出。
+- 第二個檔案系統(A/B 系統、recovery)嘅套件資料庫同發行版檔案冇讀。
+- 掃描上限令某啲檔案冇掃到,以前只寫喺 verbose log;而家寫入 SBOM
+  (`fw2sbom:files_not_scanned`),上限亦由 192 MiB 放寬到 512 MiB。
+- 壓縮咗但完全讀到、又冇已知元件嘅映像,以前會誤報為 opaque。
+
+### 新增:更新包
+
+一個 zip 入面有好多個分割區映像、加一支寫入佢哋嘅安裝腳本(電視、看板、閘道器):腳本
+點名嘅映像**全部**分析,合成一份 SBOM,每個元件註明喺邊份映像搵到。相同嘅映像只讀一次。
+冇分析嘅嘢(旁邊嘅韌體、冇打開嘅壓縮檔)會列名。
+
+### 新增:格式
+
+- **Android sparse image**:唔使展開就直接讀入面嘅 ext4。
+- **Android boot image**、**Trident** kernel 檔頭同 `MIPSIMG!` 包。
+- **16-bit x86**(80186 核心嘅舊顯示控制器)。
+- `libpng` 簽章;`stm32-hal` 唔會再撞中其他廠商嘅 `HAL_Init*`。
+
+### 測試
+
+470 個(由 430 增加),新增 `tests/test_update_packages.py`。用 3.14 全部行過,新測試亦用
+套件自帶嘅 3.12.7 行過;打包後嘅套件用佢自己嘅 3.12 分析過真實交付檔案。同 v1.25.0 逐項
+對照 65 份映像:元件冇任何改變。
+
+---
+
 ## v1.25.0
+
+> 只有 tag,冇發佈過 GitHub Release;內容全部包含喺 v1.26.0。
 
 | | |
 |---|---|

@@ -154,9 +154,44 @@
 
     <article class="rel">
       <div class="stamp">
-        <span class="ver">1.25.0</span>
+        <span class="ver">1.26.0</span>
         <span class="date">2026-12-23</span>
         <span class="tag current">目前版本</span>
+      </div>
+      <div>
+        <h2>整個更新包一次分析,同一函式庫的每個版本都列出</h2>
+        <p>
+          電視、看板與閘道器的<strong>更新包</strong>是一個 zip 裡很多份分割區映像。現在直接拖
+          進去,安裝腳本會寫入的映像<strong>全部</strong>分析,合成一份 SBOM,並註明每個元件在
+          哪一份映像找到。
+        </p>
+        <p>
+          新增讀取 <strong>Android sparse image</strong>、Android boot image 與 Trident 電視
+          SoC 的檔頭,並能識別舊式顯示控制器的 16-bit x86 韌體。
+        </p>
+        <div class="fixed">
+          <div class="h">修正:同一個元件有兩個版本時只報一個</div>
+          <p>
+            裝置可以同時帶著同一個函式庫的新舊兩個版本。以前只列出其中一個,另一個 ——
+            可能正是有漏洞的那個 —— 就不見了。現在每個版本各自列出。
+            <strong>用舊版做過 CVE 比對的 Linux 韌體,建議重新分析一次。</strong>
+          </p>
+          <p>
+            OpenSSL 的雙字母版本(例如 0.9.8zc)不再被截短;因大小上限而沒有掃描的檔案,
+            現在會寫在 SBOM 裡。
+          </p>
+        </div>
+        <div class="pkg">
+          <span><span class="k">大小</span> <span class="v">11,360,287 bytes</span></span>
+          <span><span class="k">SHA-256</span> <span class="v">a82e8a4e4109bc086d6d47f1cc3b8a26266671b761947c06da2810e64198b9a3</span></span>
+        </div>
+      </div>
+    </article>
+
+    <article class="rel">
+      <div class="stamp">
+        <span class="ver">1.25.0</span>
+        <span class="date">2026-12-23</span>
       </div>
       <div>
         <h2>顯示器與 TV 控制器:讀得到 SquashFS 3.x</h2>
@@ -176,8 +211,7 @@
           </p>
         </div>
         <div class="pkg">
-          <span><span class="k">大小</span> <span class="v">11,349,160 bytes</span></span>
-          <span><span class="k">SHA-256</span> <span class="v">76bff920d9b320518c7a6f5db568d80bb444f69d26efc91b2ce23cb9da8d5625</span></span>
+          <span><span class="k">下載</span> <span class="v">沒有單獨發佈,內容包含在 1.26.0</span></span>
         </div>
       </div>
     </article>
