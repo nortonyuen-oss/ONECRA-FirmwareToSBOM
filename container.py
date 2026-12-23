@@ -822,6 +822,34 @@ def walk(data, verbose=False, log=None, _inside_ubi=False, _depth=0):
         if len(segments) >= MAX_SEGMENTS:
             break
 
+    # SquashFS 1.x-3.x: recognised and measured, not read. Older devices and
+    # bare-metal firmware that keeps its assets in one still ship these.
+    for offset in squashfs.find_legacy_offsets(data):
+        if any(s <= offset < e for s, e in covered):
+            continue
+        legacy = squashfs.read_legacy_superblock(data, offset)
+        if not legacy:
+            continue
+        version = f"{legacy['version_major']}.{legacy['version_minor']}"
+        end = offset + legacy["bytes_used"]
+        reason = (f"SquashFS {version} ({legacy['byte_order']}) is not "
+                  "supported; only 4.0 is read. The superblock declares "
+                  f"{legacy['inode_count']} inodes in {legacy['bytes_used']} "
+                  "bytes, none of which were listed")
+        say(f"container: SquashFS {version} at 0x{offset:x}, "
+            f"{legacy['byte_order']}, {legacy['inode_count']} inodes, "
+            f"{legacy['bytes_used']} bytes - NOT read")
+        warnings.append(f"SquashFS {version} at 0x{offset:x}: {reason}")
+        segment = _segment(
+            "unread-filesystem", offset, end - offset,
+            f"SquashFS {version} ({legacy['byte_order']}), files not listed",
+            content=None, unread_reason=reason, legacy_squashfs=legacy)
+        segment["warnings"].append(reason)
+        segments.append(segment)
+        claim(offset, end)
+        if len(segments) >= MAX_SEGMENTS:
+            break
+
     for offset in cramfs.find_offsets(data):
         if any(s <= offset < e for s, e in covered):
             continue

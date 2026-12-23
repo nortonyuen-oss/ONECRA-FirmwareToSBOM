@@ -36,7 +36,7 @@ test = ["jsonschema>=4.0"]
 fw2sbom = "fw2sbom:main"
 
 [tool.setuptools]
-py-modules = ["fw2sbom", "container", "squashfs", "elf", "vendor_sbom", "image_input", "evidence_report", "spdx_report", "service"]
+py-modules = ["fw2sbom", "container", "squashfs", "elf", "vendor_sbom", "image_input", "evidence_report", "spdx_report", "service", "build_map", "archive_input"]
 
 [tool.setuptools.package-data]
 "*" = ["signatures/*.json"]
